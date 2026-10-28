@@ -6,6 +6,8 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BooleanSupplier;
 
 import com.red.ohc.index.Entry;
+import com.red.ohc.index.ChmSlotIndex;
+import com.red.ohc.index.SlotIndex;
 import com.red.ohc.storage.CacheMath;
 
 /**
@@ -198,7 +200,12 @@ public final class LogicalAdmission {
   }
 
   /** Cold consistency check used after actor barriers and during shutdown. */
+  /** Compatibility overload for callers that still own the authoritative CHM directly. */
   public void assertStable(ConcurrentHashMap<Entry, Entry> mappings) {
+    assertStable(new ChmSlotIndex(mappings));
+  }
+
+  public void assertStable(SlotIndex mappings) {
     if (!assertStableIfQuiescent(mappings, () -> true)) {
       throw new IllegalStateException("logical admission stability check was not sampled");
     }
@@ -211,8 +218,14 @@ public final class LogicalAdmission {
    * leaves the retry decision to the caller instead of turning normal concurrency into a terminal
    * cache failure.
    */
+  /** Compatibility overload for callers that still own the authoritative CHM directly. */
   public boolean assertStableIfQuiescent(
       ConcurrentHashMap<Entry, Entry> mappings, BooleanSupplier quiescent) {
+    return assertStableIfQuiescent(new ChmSlotIndex(mappings), quiescent);
+  }
+
+  public boolean assertStableIfQuiescent(
+      SlotIndex mappings, BooleanSupplier quiescent) {
     if (mappings == null) {
       throw new NullPointerException("mappings");
     }
@@ -237,7 +250,7 @@ public final class LogicalAdmission {
     for (Entry entry : mappings.keySet()) {
       if (!entry.isAlive()
           || entry.isLogicallyAbsent()
-          || Entry.rawValueAddress(entry.valueAddress) == 0L) {
+          || Entry.rawValueAddress(entry.valueAddress()) == 0L) {
         continue;
       }
       actualCount++;

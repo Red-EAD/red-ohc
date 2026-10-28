@@ -9,7 +9,7 @@ import com.red.ohc.storage.NativeMemory;
 public class Entry {
   private static final long VALUE_TAG_MASK = 7L;
   private static final long VALUE_HAS_TTL = 1L;
-  private static final long VALUE_RETIRED = 1L << 1;
+  public static final long VALUE_RETIRED = 1L << 1;
   private static final long VALUE_DEAD = 1L << 2;
   private static final long VALUE_LIFECYCLE_MASK = VALUE_RETIRED | VALUE_DEAD;
 
@@ -56,6 +56,13 @@ public class Entry {
   private static final long POLICY_BYTE_WEIGHT_OFFSET = 40L;
   /** Unified native header: +48 holds the key hash, +56 the allocator handle. */
   public static final long NATIVE_METADATA_BYTES = 64L;
+
+  /** Public ABI aliases for maintenance code that writes the header without an Entry instance. */
+  public static final long ENTRY_POLICY_META_OFFSET = POLICY_META_OFFSET;
+
+  public static final long ENTRY_TIMER_LOCATION_OFFSET = TIMER_LOCATION_OFFSET;
+
+  public static final long ENTRY_TIMER_DEADLINE_OFFSET = TIMER_DEADLINE_OFFSET;
   private static final long MUTATION_VERSION_SHIFT = 32L;
   private static final long VERSION_MASK = 0xffffffffL;
   public static final long WRITER_LOCK = 1L << 63;
@@ -66,6 +73,7 @@ public class Entry {
 
   private static final AtomicLongFieldUpdater<Entry> VALUE_ADDRESS =
       AtomicLongFieldUpdater.newUpdater(Entry.class, "valueAddress");
+
   /** Logical-absence tag folded into the tagged value address; cleared when a value republishes. */
   public static final long VALUE_LOGICALLY_ABSENT = 1L << 62;
   private static final long VALUE_ADDRESS_MASK = ~(VALUE_TAG_MASK | VALUE_LOGICALLY_ABSENT);
@@ -73,7 +81,11 @@ public class Entry {
   public final long nativeKeyAddress;
   public final int keyLength;
 
-  /** Eight-byte aligned native value address; low bits carry TTL/lifecycle tags. */
+  /**
+   * Eight-byte aligned tagged value pointer; low bits carry TTL/lifecycle tags. Kept on the heap:
+   * the lifecycle guards must keep reporting RETIRED after the block is recycled, which a native
+   * copy cannot do without a per-block epoch.
+   */
   public volatile long valueAddress;
 
   public Entry(long nativeKeyAddress, int keyLength, long valueAddress) {
@@ -83,6 +95,22 @@ public class Entry {
     }
     this.keyLength = keyLength;
     this.valueAddress = valueAddress;
+  }
+
+  public long valueAddress() {
+    return valueAddress;
+  }
+
+  public void valueAddress(long taggedValue) {
+    this.valueAddress = taggedValue;
+  }
+
+  private boolean casValueAddress(long expected, long update) {
+    return VALUE_ADDRESS.compareAndSet(this, expected, update);
+  }
+
+  private void releaseValueAddress(long update) {
+    VALUE_ADDRESS.set(this, update);
   }
 
   /** Immutable 32-bit key hash stored in the native prefix at +48; 0 without a native block. */
@@ -108,6 +136,11 @@ public class Entry {
     return nativeKeyAddress;
   }
 
+  /** Serialized keys start at the entry handle. */
+  public static long keyBytesOffset(int keyLength) {
+    return 0L;
+  }
+
   public long nativeKeyBytesAddress() {
     return nativeKeyAddress;
   }
@@ -119,11 +152,14 @@ public class Entry {
     return Math.max(8L, CacheMath.roundUpTo8((long) keyLength));
   }
 
+  /** Logical capacity charge for the key block; kept at the historical 64-byte header value. */
   public static long keyAllocationLengthForKeyLength(int keyLength) {
-    return keyDataAllocationLength(keyLength) + NATIVE_METADATA_BYTES;
+    if (keyLength < 0) {
+      throw new IllegalArgumentException("keyLength must be non-negative");
+    }
+    return Math.max(8L, CacheMath.roundUpTo8((long) keyLength)) + 64L;
   }
 
-  /** Physical bytes after the allocator prefix: key hash and serialized key only. */
   public static long keyPhysicalAllocationLengthForKeyLength(int keyLength) {
     return keyDataAllocationLength(keyLength);
   }
@@ -137,7 +173,7 @@ public class Entry {
   }
 
   public long rawValueAddress() {
-    return rawValueAddress(valueAddress);
+    return rawValueAddress(valueAddress());
   }
 
   private long nativeMetadataAddress() {
@@ -197,7 +233,17 @@ public class Entry {
 
   /** Allocation length paired with the currently published value pointer. */
   public long currentValueAllocation() {
-    return NativeMemory.getLongVolatile(nativeMetadataAddress() + CURRENT_VALUE_ALLOCATION_OFFSET);
+    long value =
+        NativeMemory.getLongVolatile(
+            nativeMetadataAddress() + CURRENT_VALUE_ALLOCATION_OFFSET);
+    if (value < 0L) {
+      StringBuilder header = new StringBuilder("corrupt header:");
+      for (int i = 0; i < 128; i += 8) {
+        header.append(' ').append(Long.toHexString(NativeMemory.getLong(nativeKeyAddress + i)));
+      }
+      new Exception(header + " keyLength=" + keyLength).printStackTrace();
+    }
+    return value;
   }
 
   /** Must be published before the matching value pointer becomes visible. */
@@ -332,7 +378,7 @@ public class Entry {
   }
 
   public boolean isAlive() {
-    return (valueAddress & VALUE_LIFECYCLE_MASK) == 0L;
+    return (valueAddress() & VALUE_LIFECYCLE_MASK) == 0L;
   }
 
   /** Lifecycle check on an already-loaded tagged pointer; avoids a second volatile field read. */
@@ -358,11 +404,11 @@ public class Entry {
   /** Marks this entry as logically present and reports whether the counter needs an increment. */
   public boolean markLogicallyPresent() {
     while (true) {
-      long current = valueAddress;
+      long current = valueAddress();
       if ((current & VALUE_LOGICALLY_ABSENT) == 0L) {
         return false;
       }
-      if (VALUE_ADDRESS.compareAndSet(this, current, current & ~VALUE_LOGICALLY_ABSENT)) {
+      if (casValueAddress(current, current & ~VALUE_LOGICALLY_ABSENT)) {
         return true;
       }
     }
@@ -370,17 +416,17 @@ public class Entry {
 
   /** Returns whether this entry has already been excluded from logical Map accounting. */
   public boolean isLogicallyAbsent() {
-    return (valueAddress & VALUE_LOGICALLY_ABSENT) != 0L;
+    return (valueAddress() & VALUE_LOGICALLY_ABSENT) != 0L;
   }
 
   /** Marks this entry as logically absent and reports whether the counter needs a decrement. */
   public boolean markLogicallyAbsent() {
     while (true) {
-      long current = valueAddress;
+      long current = valueAddress();
       if ((current & VALUE_LOGICALLY_ABSENT) != 0L) {
         return false;
       }
-      if (VALUE_ADDRESS.compareAndSet(this, current, current | VALUE_LOGICALLY_ABSENT)) {
+      if (casValueAddress(current, current | VALUE_LOGICALLY_ABSENT)) {
         return true;
       }
     }
@@ -399,11 +445,11 @@ public class Entry {
     if (!isWriterLocked()) {
       throw new IllegalStateException("writer claim is required for the actor absent transition");
     }
-    long current = valueAddress;
+    long current = valueAddress();
     if ((current & VALUE_LOGICALLY_ABSENT) != 0L) {
       return false;
     }
-    VALUE_ADDRESS.set(this, current | VALUE_LOGICALLY_ABSENT);
+    releaseValueAddress(current | VALUE_LOGICALLY_ABSENT);
     return true;
   }
 
@@ -442,9 +488,9 @@ public class Entry {
   /** Clears the value pointer while retaining lifecycle and logical-absence tags. */
   public void clearValue() {
     while (true) {
-      long current = valueAddress;
+      long current = valueAddress();
       long next = current & (VALUE_LIFECYCLE_MASK | VALUE_LOGICALLY_ABSENT);
-      if (current == next || VALUE_ADDRESS.compareAndSet(this, current, next)) {
+      if (current == next || casValueAddress(current, next)) {
         return;
       }
     }
@@ -452,9 +498,9 @@ public class Entry {
 
   private void setValueLifecycle(long lifecycle) {
     while (true) {
-      long current = valueAddress;
+      long current = valueAddress();
       long next = (current & ~VALUE_LIFECYCLE_MASK) | lifecycle;
-      if (VALUE_ADDRESS.compareAndSet(this, current, next)) {
+      if (casValueAddress(current, next)) {
         return;
       }
     }

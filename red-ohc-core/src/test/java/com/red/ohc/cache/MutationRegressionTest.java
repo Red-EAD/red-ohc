@@ -69,7 +69,7 @@ public final class MutationRegressionTest {
           try {
             Entry entry = cache.data.values().iterator().next();
             long remaining =
-                ValueBlock.deadlineNanos(Entry.rawValueAddress(entry.valueAddress))
+                ValueBlock.deadlineNanos(Entry.rawValueAddress(entry.valueAddress()))
                     - clock.nowNanos();
             assertTrue(remaining > 0L && remaining <= 5_000_000_000L);
           } finally {
@@ -208,11 +208,17 @@ public final class MutationRegressionTest {
           cache.put("b", "retire");
           cache.flushAsync().join();
           int heldKeyHash = keyHash("a");
-          Entry entry =
-              cache.data.values().stream()
-                  .filter(e -> e.keyHash() == heldKeyHash)
-                  .findFirst()
-                  .get();
+          Entry found = null;
+          for (Entry candidate : cache.data.values()) {
+            if (candidate.keyHash() == heldKeyHash) {
+              found = candidate;
+              break;
+            }
+          }
+          if (found == null) {
+            throw new IllegalStateException("held entry not found");
+          }
+          final Entry entry = found;
           Method acquire = OffHeapCache.class.getDeclaredMethod("awaitWriter", Entry.class);
           Method release = OffHeapCache.class.getDeclaredMethod("releaseWriter", Entry.class);
           acquire.setAccessible(true);

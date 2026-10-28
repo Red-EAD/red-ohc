@@ -315,6 +315,9 @@ public final class TimerWheel implements AutoCloseable {
           add(linkId, deadlineNanos, targetTick(deadlineNanos));
         }
       }
+      if (entry != null) {
+        links.maybeRelease(entry);
+      }
       work++;
     }
     return work;

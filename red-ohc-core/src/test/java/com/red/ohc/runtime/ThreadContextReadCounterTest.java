@@ -50,7 +50,7 @@ public final class ThreadContextReadCounterTest {
 
     int[] drained = {0};
     while (ring.poll(
-        (ignored, observedValueAddress, observedGeneration, observedPolicyState) -> {
+        (ignored, ignoredHash, observedValueAddress, observedGeneration, observedPolicyState) -> {
           assertEquals(observedValueAddress, drained[0] + 1L);
           assertEquals(observedGeneration, drained[0] + 101L);
         })) {
@@ -64,14 +64,14 @@ public final class ThreadContextReadCounterTest {
   public void accessRingPublishesTheObservedValueTokenNotTheLaterEntryState() {
     AccessRing ring = new AccessRing();
     Entry entry = EntryTestSupport.entry(0, 4, 0x100L);
-    entry.valueAddress = 0x100L;
+    entry.valueAddress(0x100L);
 
-    assertTrue(ring.offer(entry, entry.valueAddress, 7L, Entry.POLICY_NONE));
-    entry.valueAddress = 0x200L;
+    assertTrue(ring.offer(entry, entry.valueAddress(), 7L, Entry.POLICY_NONE));
+    entry.valueAddress(0x200L);
 
     assertTrue(
         ring.poll(
-            (ignored, observedValueAddress, observedGeneration, observedPolicyState) -> {
+            (ignored, ignoredHash, observedValueAddress, observedGeneration, observedPolicyState) -> {
               assertEquals(observedValueAddress, 0x100L);
               assertEquals(observedGeneration, 7L);
             }));
@@ -85,13 +85,13 @@ public final class ThreadContextReadCounterTest {
     entry.policyState(Entry.POLICY_S4_SKIP);
 
     assertTrue(
-        ring.offer(entry, entry.valueAddress, entry.generation(), Entry.POLICY_S4_SKIP));
+        ring.offer(entry, entry.valueAddress(), entry.generation(), Entry.POLICY_S4_SKIP));
     entry.policyState(Entry.POLICY_S3_SMALL);
 
     int[] delivered = {Entry.POLICY_NONE};
     assertTrue(
         ring.poll(
-            (ignored, observedValueAddress, observedGeneration, observedPolicyState) ->
+            (ignored, ignoredHash, observedValueAddress, observedGeneration, observedPolicyState) ->
                 delivered[0] = observedPolicyState));
     assertEquals(
         delivered[0],
@@ -146,7 +146,7 @@ public final class ThreadContextReadCounterTest {
     resume.countDown();
     actor.join(2_000L);
     assertFalse(actor.isAlive());
-    assertTrue(ring.poll((ignored, address, generation, policyState) -> {}));
+    assertTrue(ring.poll((ignored, ignoredHash, address, generation, policyState) -> {}));
   }
 
   @Test(timeOut = 10_000L)
@@ -177,7 +177,7 @@ public final class ThreadContextReadCounterTest {
                 start.await();
                 while (consumed.get() < records) {
                   if (!ring.poll(
-                      (ignored, address, generation, policyState) -> consumed.incrementAndGet())) {
+                      (ignored, ignoredHash, address, generation, policyState) -> consumed.incrementAndGet())) {
                     ring.armNotificationAndCheckPending();
                     Thread.yield();
                   }
@@ -212,7 +212,7 @@ public final class ThreadContextReadCounterTest {
 
     signals.set(0);
     assertTrue(ring.armNotificationAndCheckPending());
-    assertTrue(ring.poll((ignored, address, generation, policyState) -> {}));
+    assertTrue(ring.poll((ignored, ignoredHash, address, generation, policyState) -> {}));
     assertTrue(ring.offer(null, 8_193L, 8_293L, Entry.POLICY_NONE));
     assertEquals(
         signals.get(),
@@ -251,11 +251,11 @@ public final class ThreadContextReadCounterTest {
     assertEquals(
         ring.poll(
             3,
-            (ignored, observedValueAddress, observedGeneration, observedPolicyState) ->
+            (ignored, ignoredHash, observedValueAddress, observedGeneration, observedPolicyState) ->
                 assertEquals(observedValueAddress, observedGeneration - 10L)),
         3);
     assertEquals(ring.size(), 1);
-    assertTrue(ring.poll((ignored, address, generation, policyState) -> assertEquals(address, 4L)));
+    assertTrue(ring.poll((ignored, ignoredHash, address, generation, policyState) -> assertEquals(address, 4L)));
     assertTrue(ring.isEmpty());
   }
 
@@ -272,7 +272,7 @@ public final class ThreadContextReadCounterTest {
             () ->
                 ring.poll(
                     4,
-                    (ignored, address, generation, policyState) -> {
+                    (ignored, ignoredHash, address, generation, policyState) -> {
                       if (calls.incrementAndGet() == 3) {
                         throw new RuntimeException("stop");
                       }
@@ -280,7 +280,7 @@ public final class ThreadContextReadCounterTest {
     assertEquals(failure.getMessage(), "stop");
     assertEquals(ring.size(), 2);
 
-    assertEquals(ring.poll(2, (ignored, address, generation, policyState) -> {}), 2);
+    assertEquals(ring.poll(2, (ignored, ignoredHash, address, generation, policyState) -> {}), 2);
     assertTrue(ring.isEmpty());
   }
 
@@ -310,7 +310,7 @@ public final class ThreadContextReadCounterTest {
     assertEquals(
         ring.poll(
             2,
-            (entry, address, generation, policyState) -> {
+            (entry, ignoredHash, address, generation, policyState) -> {
               int value = expected.getAndIncrement();
               assertEquals(address, value);
               assertEquals(generation, value + 10L);
@@ -340,7 +340,7 @@ public final class ThreadContextReadCounterTest {
 
     int delivered = 0;
     while (context.slot.access.poll(
-        (ignored, observedValueAddress, observedGeneration, observedPolicyState) -> {})) {
+        (ignored, ignoredHash, observedValueAddress, observedGeneration, observedPolicyState) -> {})) {
       delivered++;
     }
     assertEquals(delivered, 2);
@@ -358,7 +358,7 @@ public final class ThreadContextReadCounterTest {
       }
       assertTrue(
           context.slot.access.poll(
-              (ignored, observedValueAddress, observedGeneration, observedPolicyState) ->
+              (ignored, ignoredHash, observedValueAddress, observedGeneration, observedPolicyState) ->
                   sampledPositions[(int) observedValueAddress] = true),
           "each sampling period must publish exactly one event");
       assertTrue(context.slot.access.isEmpty());
@@ -386,7 +386,7 @@ public final class ThreadContextReadCounterTest {
 
     assertTrue(
         context.slot.access.poll(
-            (ignored, observedValueAddress, observedGeneration, observedPolicyState) -> {
+            (ignored, ignoredHash, observedValueAddress, observedGeneration, observedPolicyState) -> {
               assertEquals(observedGeneration, entry.generation());
               assertEquals(observedPolicyState, Entry.POLICY_S3_SMALL);
             }));
@@ -413,6 +413,23 @@ public final class ThreadContextReadCounterTest {
   }
 
   @Test
+  public void samplingDoesNotAlwaysSelectTheSamePositionInAPeriodicStream() {
+    ThreadContext context = new ThreadContext(null);
+    Entry entry = EntryTestSupport.entry(0, 6, 0L);
+    java.util.Set<Long> positions = new java.util.HashSet<>();
+    for (int block = 0; block < 256; block++) {
+      for (int index = 0; index < 16; index++) {
+        context.access(entry, index);
+      }
+      assertEquals(
+          context.slot.access.poll(16,
+              (ignored, ignoredHash, address, generation, state) -> positions.add(address)),
+          1);
+    }
+    assertTrue(positions.size() > 1, "fixed periodic sampling is biased");
+  }
+
+  @Test
   public void bulkAccessSamplingPublishesOneEventPerSixteenHits() {
     ThreadContext context = new ThreadContext(null);
     Entry entry = EntryTestSupport.entry(0, 3, 0L);
@@ -425,7 +442,7 @@ public final class ThreadContextReadCounterTest {
 
     int delivered = 0;
     while (context.slot.access.poll(
-        (ignored, observedValueAddress, observedGeneration, observedPolicyState) -> {})) {
+        (ignored, ignoredHash, observedValueAddress, observedGeneration, observedPolicyState) -> {})) {
       delivered++;
     }
     assertEquals(delivered, 2);

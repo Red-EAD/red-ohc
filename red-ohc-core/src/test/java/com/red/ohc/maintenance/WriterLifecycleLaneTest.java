@@ -26,11 +26,11 @@ public final class WriterLifecycleLaneTest {
     long second = lane.reserve();
     lane.cancel(second);
     assertTrue(lane.poll(record));
-    assertEquals(record.entry, entry);
+    assertEquals(record.entryAddress, entry.nativeKeyAddress);
     assertEquals(record.valueAddress, 20L);
     lane.release(record);
     assertTrue(lane.poll(record));
-    assertNull(record.entry);
+    assertEquals(record.entryAddress, 0L);
     lane.release(record);
     assertFalse(lane.poll(record));
     assertEquals(lane.queuedRecords(), 0L);
@@ -75,7 +75,7 @@ public final class WriterLifecycleLaneTest {
     assertEquals(signals.get(), 0);
     assertTrue(lane.poll(record));
     assertEquals(record.operation, WriterLifecycleLane.MUTATION);
-    assertEquals(record.entry, entry);
+    assertEquals(record.entryAddress, entry.nativeKeyAddress);
     lane.release(record);
     assertEquals(lane.queuedRecords(), 0L);
   }
@@ -94,7 +94,8 @@ public final class WriterLifecycleLaneTest {
     lane.commit(sequence, false);
 
     assertTrue(lane.poll(record));
-    assertEquals(record.valueAddress, hash);
+    assertEquals(record.keyHash, hash);
+    assertEquals(record.valueAddress, entry.valueAddress());
     assertEquals(record.allocation, allocation);
     assertEquals(record.generation, version);
     lane.release(record);
@@ -184,7 +185,7 @@ public final class WriterLifecycleLaneTest {
     assertTrue(lane.poll(record));
     assertEquals(record.sequence, sequence);
     assertEquals(record.operation, WriterLifecycleLane.MUTATION);
-    assertSame(record.entry, entry);
+    assertEquals(record.entryAddress, entry.nativeKeyAddress);
     lane.release(record);
   }
 
@@ -197,7 +198,7 @@ public final class WriterLifecycleLaneTest {
     lane.cancel(sequence, false);
 
     assertTrue(lane.poll(record));
-    assertNull(record.entry);
+    assertEquals(record.entryAddress, 0L);
     assertEquals(record.operation, 0);
     lane.release(record);
     assertEquals(lane.publishedRecordsTotal(), 1L);

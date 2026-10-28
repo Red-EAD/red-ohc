@@ -24,7 +24,7 @@ public final class LifecycleJournalTest {
     journal.writeRemoval(sequence, entry, 17L, 24L, 0L, null);
     journal.commit(sequence);
     assertTrue(journal.poll(record));
-    assertEquals(record.entry, entry);
+    assertEquals(record.entryAddress, entry.nativeKeyAddress);
     assertEquals(record.valueAddress, 17L);
     journal.release(record);
     assertEquals(journal.queuedRecords(), 0L);
@@ -32,7 +32,7 @@ public final class LifecycleJournalTest {
     sequence = journal.reserve();
     journal.cancel(sequence);
     assertTrue(journal.poll(record));
-    assertEquals(record.entry, null);
+    assertEquals(record.entryAddress, 0L);
     journal.release(record);
     assertEquals(journal.queuedRecords(), 0L);
   }

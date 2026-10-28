@@ -37,7 +37,7 @@ public class AccessRingNotificationStress {
   public AccessRingNotificationStress() {
     ring = new AccessRing(signals::incrementAndGet);
     ring.offer(null, 0L, 0L, 0);
-    ring.poll((entry, address, generation, policyState) -> {});
+    ring.poll((entry, ignoredHash, address, generation, policyState) -> {});
     signals.set(0);
   }
 

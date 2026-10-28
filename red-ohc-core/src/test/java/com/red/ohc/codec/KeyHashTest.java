@@ -91,7 +91,7 @@ public final class KeyHashTest {
     long allocation = Entry.keyAllocationLengthForKeyLength(storedBytes.length);
     long address = memory.allocate(allocation) + Entry.NATIVE_METADATA_BYTES;
     try {
-      NativeMemory.copy(storedBytes, 0, address, storedBytes.length);
+      NativeMemory.copy(storedBytes, 0, address + Entry.keyBytesOffset(storedBytes.length), storedBytes.length);
       LookupKey lookup = new LookupKey();
       lookup.set(lookupBytes, lookupBytes.length);
       // Deliberately hand the entry the lookup's identity so only the bytes can differ.
@@ -118,14 +118,14 @@ public final class KeyHashTest {
         long allocation = Entry.keyAllocationLengthForKeyLength(length);
         long address = memory.allocate(allocation) + Entry.NATIVE_METADATA_BYTES;
         try {
-          NativeMemory.copy(bytes, 0, address, length);
+          NativeMemory.copy(bytes, 0, address + Entry.keyBytesOffset(length), length);
           lookup.set(bytes, length);
           Entry entry = new Entry(address, length, 0L);
           entry.initializeKeyHash(lookup.hash());
 
           assertTrue(lookup.equals(entry), "length=" + length);
           if (length != 0) {
-            long lastByte = address + length - 1;
+            long lastByte = address + Entry.keyBytesOffset(length) + length - 1;
             NativeMemory.putByte(lastByte, (byte) (NativeMemory.getByte(lastByte) ^ 1));
             assertFalse(lookup.equals(entry), "mismatch length=" + length);
           }
@@ -151,7 +151,7 @@ public final class KeyHashTest {
         long allocation = Entry.keyAllocationLengthForKeyLength(length);
         long address = memory.allocate(allocation) + Entry.NATIVE_METADATA_BYTES;
         try {
-          NativeMemory.copy(bytes, 0, address, length);
+          NativeMemory.copy(bytes, 0, address + Entry.keyBytesOffset(length), length);
           lookup.set(bytes, length);
           Entry entry = new Entry(address, length, 0L);
           entry.initializeKeyHash(lookup.hash());

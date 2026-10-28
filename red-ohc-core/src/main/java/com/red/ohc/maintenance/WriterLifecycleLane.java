@@ -82,14 +82,17 @@ public final class WriterLifecycleLane {
 
   public void writeRemoval(
       long sequence,
-      Entry entry,
+      long entryAddress,
+      int keyLength,
       long valueAddress,
       long allocation,
       long generation,
       RemovalCause cause) {
     Segment segment = producerSegmentFor(sequence);
     int index = (int) (sequence & segmentMask);
-    segment.entries[index] = entry;
+    segment.entryAddresses[index] = entryAddress;
+    segment.keyLengths[index] = keyLength;
+    segment.keyHashes[index] = 0;
     segment.valueAddresses[index] = valueAddress;
     segment.allocations[index] = allocation;
     segment.generations[index] = generation;
@@ -98,18 +101,57 @@ public final class WriterLifecycleLane {
   }
 
   public void writeMutation(
-      long sequence, Entry entry, int keyHash, long valueAllocation, long mutationVersion) {
+      long sequence,
+      long entryAddress,
+      int keyLength,
+      int keyHash,
+      long valueAddress,
+      long valueAllocation,
+      long mutationVersion) {
     Segment segment = producerSegmentFor(sequence);
     int index = (int) (sequence & segmentMask);
-    segment.entries[index] = entry;
-    // MUTATION reuses the existing primitive columns: valueAddresses carries the immutable key
-    // hash, allocations carries the value allocation seed, and generations carries the captured
-    // mutation version. REMOVE keeps its original column meanings.
-    segment.valueAddresses[index] = keyHash;
+    segment.entries[index] = null;
+    segment.entryAddresses[index] = entryAddress;
+    segment.keyLengths[index] = keyLength;
+    segment.keyHashes[index] = keyHash;
+    // valueAddresses keeps the published value token for both record kinds; allocations carries
+    // the value allocation seed and generations the captured mutation version (MUTATION only).
+    segment.valueAddresses[index] = valueAddress;
     segment.allocations[index] = valueAllocation;
     segment.generations[index] = mutationVersion;
     segment.operations[index] = MUTATION;
     segment.causes[index] = -1;
+  }
+
+  /** Compatibility overloads for producers that still hold the entry object. */
+  public void writeRemoval(
+      long sequence,
+      Entry entry,
+      long valueAddress,
+      long allocation,
+      long generation,
+      RemovalCause cause) {
+    writeRemoval(
+        sequence,
+        entry == null ? 0L : entry.nativeKeyAddress,
+        entry == null ? 0 : entry.keyLength,
+        valueAddress,
+        allocation,
+        generation,
+        cause);
+  }
+
+  public void writeMutation(
+      long sequence, Entry entry, int keyHash, long valueAllocation, long mutationVersion) {
+    writeMutation(
+        sequence,
+        entry == null ? 0L : entry.nativeKeyAddress,
+        entry == null ? 0 : entry.keyLength,
+        keyHash,
+        entry == null ? 0L : entry.valueAddress(),
+        valueAllocation,
+        mutationVersion);
+    producerSegmentFor(sequence).entries[(int) (sequence & segmentMask)] = entry;
   }
 
   public void commit(long sequence) {
@@ -134,6 +176,9 @@ public final class WriterLifecycleLane {
     Segment segment = producerSegmentFor(sequence);
     int index = (int) (sequence & segmentMask);
     segment.entries[index] = null;
+    segment.entryAddresses[index] = 0L;
+    segment.keyLengths[index] = 0;
+    segment.keyHashes[index] = 0;
     segment.valueAddresses[index] = 0L;
     segment.allocations[index] = 0L;
     segment.generations[index] = 0L;
@@ -164,6 +209,9 @@ public final class WriterLifecycleLane {
     record.index = consumerIndex;
     record.sequence = sequence;
     record.entry = consumerSegment.entries[consumerIndex];
+    record.entryAddress = consumerSegment.entryAddresses[consumerIndex];
+    record.keyLength = consumerSegment.keyLengths[consumerIndex];
+    record.keyHash = consumerSegment.keyHashes[consumerIndex];
     record.valueAddress = consumerSegment.valueAddresses[consumerIndex];
     record.allocation = consumerSegment.allocations[consumerIndex];
     record.generation = consumerSegment.generations[consumerIndex];
@@ -179,6 +227,9 @@ public final class WriterLifecycleLane {
     }
     int index = record.index;
     consumerSegment.entries[index] = null;
+    consumerSegment.entryAddresses[index] = 0L;
+    consumerSegment.keyLengths[index] = 0;
+    consumerSegment.keyHashes[index] = 0;
     consumerSegment.valueAddresses[index] = 0L;
     consumerSegment.allocations[index] = 0L;
     consumerSegment.generations[index] = 0L;
@@ -401,7 +452,11 @@ public final class WriterLifecycleLane {
     private Segment segment;
     private int index;
     public long sequence;
+    /** Live entry for mutation records only; removal records stay primitive-only. */
     public Entry entry;
+    public long entryAddress;
+    public int keyLength;
+    public int keyHash;
     public long valueAddress;
     public long allocation;
     public long generation;
@@ -413,6 +468,9 @@ public final class WriterLifecycleLane {
       index = 0;
       sequence = 0L;
       entry = null;
+      entryAddress = 0L;
+      keyLength = 0;
+      keyHash = 0;
       valueAddress = 0L;
       allocation = 0L;
       generation = 0L;
@@ -424,6 +482,9 @@ public final class WriterLifecycleLane {
   private static final class Segment {
     private final AtomicLongArray published;
     private final Entry[] entries;
+    private final long[] entryAddresses;
+    private final int[] keyLengths;
+    private final int[] keyHashes;
     private final long[] valueAddresses;
     private final long[] allocations;
     private final long[] generations;
@@ -435,6 +496,9 @@ public final class WriterLifecycleLane {
     private Segment(WriterLifecycleLane owner, int capacity, long baseSequence) {
       published = new AtomicLongArray(capacity);
       entries = new Entry[capacity];
+      entryAddresses = new long[capacity];
+      keyLengths = new int[capacity];
+      keyHashes = new int[capacity];
       valueAddresses = new long[capacity];
       allocations = new long[capacity];
       generations = new long[capacity];

@@ -261,7 +261,7 @@ public class MaintenancePolicyTest {
 
       value = memory.allocate(ValueBlock.allocationLength(256));
       ValueBlock.initialize(value, 0L, 256, 0L);
-      byteEntry.valueAddress = value;
+      byteEntry.valueAddress(value);
       bytePolicy.add(byteEntry);
 
       assertEquals(
@@ -275,7 +275,7 @@ public class MaintenancePolicyTest {
       Entry countEntry = EntryTestSupport.entry(1, 72, 72L, 0L);
       countPolicy.add(countEntry);
       assertEquals(countEntry.policyState(), Entry.POLICY_S4_SKIP);
-      countEntry.valueAddress = value;
+      countEntry.valueAddress(value);
       countPolicy.add(countEntry);
 
       assertEquals(countEntry.policyState(), Entry.POLICY_S4_SKIP);
@@ -522,7 +522,7 @@ public class MaintenancePolicyTest {
 
       value = memory.allocate(ValueBlock.allocationLength(32));
       ValueBlock.initialize(value, 0L, 32, 0L);
-      entry.valueAddress = value;
+      entry.valueAddress(value);
       bytePolicy.add(entry);
 
       long expected = keyBytes + ValueBlock.allocationLength(32);

@@ -19,6 +19,8 @@ import com.red.ohc.api.Eviction;
 import com.red.ohc.api.RemovalCause;
 import com.red.ohc.api.Ticker;
 import com.red.ohc.index.Entry;
+import com.red.ohc.index.ChmSlotIndex;
+import com.red.ohc.index.SlotIndex;
 import com.red.ohc.runtime.AccessConsumer;
 import com.red.ohc.runtime.AccessRing;
 import com.red.ohc.runtime.ReaderRegistry;
@@ -90,7 +92,7 @@ public final class MaintenanceEventLoop
     URGENT
   }
 
-  private final ConcurrentHashMap<Entry, Entry> data;
+  private final SlotIndex data;
   private final NativeMemory.Memory memory;
   private final Ticker ticker;
   private final long capacity;
@@ -137,7 +139,6 @@ public final class MaintenanceEventLoop
   private final EntryLinks links;
 
   /** Reusable actor key for identity-safe capacity removal without rereading Entry native keys. */
-  private final EvictionKey evictionKey = new EvictionKey();
 
   private final ThreadContext.IdentityRemoval identityRemoval = new ThreadContext.IdentityRemoval();
   private final TimerWheel wheel;
@@ -184,7 +185,7 @@ public final class MaintenanceEventLoop
   /** Actor-local capacity retry state; only the blocked entry release reopens the drain. */
   private volatile boolean capacityBlocked;
 
-  private volatile Entry capacityBlockedEntry;
+  private volatile long capacityBlockedEntryAddress;
   private long capacityRetryNanos = Long.MAX_VALUE;
 
   /** Current capacity-retry backoff; doubles per consecutive failed retry, resets on removal. */
@@ -258,8 +259,121 @@ public final class MaintenanceEventLoop
   /** Actor-owned marker: publish the policy weight only after a policy mutation. */
   private boolean policyDirty;
 
+  /** Compatibility overload for callers that still own the authoritative CHM directly. */
   public MaintenanceEventLoop(
       ConcurrentHashMap<Entry, Entry> data,
+      NativeMemory.Memory memory,
+      Ticker ticker,
+      long capacity,
+      Eviction eviction,
+      ReaderRegistry readers,
+      long nativeDebtBudgetBytes) {
+    this(
+        new ChmSlotIndex(data),
+        memory,
+        ticker,
+        capacity,
+        eviction,
+        readers,
+        nativeDebtBudgetBytes);
+  }
+
+  /** Compatibility overload for callers that still own the authoritative CHM directly. */
+  public MaintenanceEventLoop(
+      ConcurrentHashMap<Entry, Entry> data,
+      NativeMemory.Memory memory,
+      Ticker ticker,
+      long capacity,
+      Eviction eviction,
+      EvictionNotifier evictionNotifier,
+      ReaderRegistry readers,
+      boolean countBounded,
+      RetirementJournal retirementJournal,
+      long nativeDebtBudgetBytes,
+      EntryLinks links) {
+    this(
+        new ChmSlotIndex(data),
+        memory,
+        ticker,
+        capacity,
+        eviction,
+        evictionNotifier,
+        readers,
+        countBounded,
+        retirementJournal,
+        nativeDebtBudgetBytes,
+        links);
+  }
+
+  /** Compatibility overload for callers that still own the authoritative CHM directly. */
+  public MaintenanceEventLoop(
+      ConcurrentHashMap<Entry, Entry> data,
+      NativeMemory.Memory memory,
+      Ticker ticker,
+      long capacity,
+      Eviction eviction,
+      ReaderRegistry readers,
+      RetirementJournal retirementJournal,
+      long nativeDebtBudgetBytes) {
+    this(
+        new ChmSlotIndex(data),
+        memory,
+        ticker,
+        capacity,
+        eviction,
+        readers,
+        retirementJournal,
+        nativeDebtBudgetBytes);
+  }
+
+  /** Compatibility overload for callers that still own the authoritative CHM directly. */
+  public MaintenanceEventLoop(
+      ConcurrentHashMap<Entry, Entry> data,
+      NativeMemory.Memory memory,
+      Ticker ticker,
+      long capacity,
+      Eviction eviction,
+      EvictionNotifier evictionNotifier,
+      ReaderRegistry readers,
+      long nativeDebtBudgetBytes) {
+    this(
+        new ChmSlotIndex(data),
+        memory,
+        ticker,
+        capacity,
+        eviction,
+        evictionNotifier,
+        readers,
+        nativeDebtBudgetBytes);
+  }
+
+  /** Compatibility overload for callers that still own the authoritative CHM directly. */
+  public MaintenanceEventLoop(
+      ConcurrentHashMap<Entry, Entry> data,
+      NativeMemory.Memory memory,
+      Ticker ticker,
+      long capacity,
+      Eviction eviction,
+      EvictionNotifier evictionNotifier,
+      ReaderRegistry readers,
+      boolean countBounded,
+      RetirementJournal retirementJournal,
+      long nativeDebtBudgetBytes) {
+    this(
+        new ChmSlotIndex(data),
+        memory,
+        ticker,
+        capacity,
+        eviction,
+        evictionNotifier,
+        readers,
+        countBounded,
+        retirementJournal,
+        nativeDebtBudgetBytes);
+  }
+
+  public MaintenanceEventLoop(
+      SlotIndex data,
       NativeMemory.Memory memory,
       Ticker ticker,
       long capacity,
@@ -281,7 +395,7 @@ public final class MaintenanceEventLoop
   }
 
   public MaintenanceEventLoop(
-      ConcurrentHashMap<Entry, Entry> data,
+      SlotIndex data,
       NativeMemory.Memory memory,
       Ticker ticker,
       long capacity,
@@ -328,7 +442,7 @@ public final class MaintenanceEventLoop
   }
 
   public MaintenanceEventLoop(
-      ConcurrentHashMap<Entry, Entry> data,
+      SlotIndex data,
       NativeMemory.Memory memory,
       Ticker ticker,
       long capacity,
@@ -351,7 +465,7 @@ public final class MaintenanceEventLoop
   }
 
   public MaintenanceEventLoop(
-      ConcurrentHashMap<Entry, Entry> data,
+      SlotIndex data,
       NativeMemory.Memory memory,
       Ticker ticker,
       long capacity,
@@ -374,7 +488,7 @@ public final class MaintenanceEventLoop
   }
 
   public MaintenanceEventLoop(
-      ConcurrentHashMap<Entry, Entry> data,
+      SlotIndex data,
       NativeMemory.Memory memory,
       Ticker ticker,
       long capacity,
@@ -833,8 +947,13 @@ public final class MaintenanceEventLoop
   }
 
   /** Wakes a capacity pass only when the entry it stopped behind has been released. */
+  /** Compatibility overload for callers that still hold the entry object. */
   public void requestCapacityMaintenanceIfBlocked(Entry entry) {
-    if (capacityBlockedEntry == entry) {
+    requestCapacityMaintenanceIfBlocked(entry.nativeKeyAddress);
+  }
+
+  public void requestCapacityMaintenanceIfBlocked(long entryAddress) {
+    if (capacityBlockedEntryAddress == entryAddress) {
       requestCapacityMaintenance();
     }
   }
@@ -1371,13 +1490,13 @@ public final class MaintenanceEventLoop
       admission.actorBeginCapacityPass();
     }
     if (admission == null || !capacityOverTarget(plan.flushRequest)) {
-      capacityBlockedEntry = null;
+      capacityBlockedEntryAddress = 0L;
       capacityBlocked = false;
       capacityRetryNanos = Long.MAX_VALUE;
       return 0;
     }
 
-    capacityBlockedEntry = null;
+    capacityBlockedEntryAddress = 0L;
     capacityBlocked = false;
     capacityRetryNanos = Long.MAX_VALUE;
     int removed = 0;
@@ -1406,7 +1525,7 @@ public final class MaintenanceEventLoop
         scheduleCapacityRetry();
         break;
       }
-      long taggedValue = victim.valueAddress;
+      long taggedValue = victim.valueAddress();
       long value = Entry.rawValueAddress(taggedValue);
       if (!Entry.isAliveTagged(taggedValue) || victim.isLogicallyAbsent() || value == 0L) {
         // A dead victim may still be mapped: its own removal protocol (writer remove, expiry,
@@ -1427,13 +1546,13 @@ public final class MaintenanceEventLoop
       // of straddling a racing finishWriter.
       long claimState = victim.writerClaimStateWord();
       if ((claimState & Entry.WRITER_LOCK) != 0L) {
-        capacityBlockedEntry = victim;
+        capacityBlockedEntryAddress = victim.nativeKeyAddress;
         capacityBlocked = true;
         if (!victim.isWriterLocked()) {
           // The writer released between the check and the record. Publishing the block now
           // would aim the writer's unblock wake at a freed (possibly recycled) reference;
           // clear it and let this turn retry the tail.
-          capacityBlockedEntry = null;
+          capacityBlockedEntryAddress = 0L;
           capacityBlocked = false;
           continue;
         }
@@ -1453,19 +1572,19 @@ public final class MaintenanceEventLoop
         continue;
       }
       if (victim.isWriterLocked()) {
-        capacityBlockedEntry = victim;
+        capacityBlockedEntryAddress = victim.nativeKeyAddress;
         capacityBlocked = true;
         if (!victim.isWriterLocked()) {
           // Same stale-block race as the selection-time check: the writer released between
           // the failed removal and the record, so the block must not be published.
-          capacityBlockedEntry = null;
+          capacityBlockedEntryAddress = 0L;
           capacityBlocked = false;
           continue;
         }
         scheduleCapacityRetry();
         break;
       }
-      long retiredTaggedValue = victim.valueAddress;
+      long retiredTaggedValue = victim.valueAddress();
       if (!Entry.isAliveTagged(retiredTaggedValue)
           || victim.isLogicallyAbsent()
           || Entry.rawValueAddress(retiredTaggedValue) == 0L) {
@@ -1491,7 +1610,7 @@ public final class MaintenanceEventLoop
       capacityRetryBackoffNanos = 0L;
     }
     if (!capacityOverTarget(plan.flushRequest)) {
-      capacityBlockedEntry = null;
+      capacityBlockedEntryAddress = 0L;
       capacityBlocked = false;
       capacityRetryNanos = Long.MAX_VALUE;
     } else if (removed > 0 && !capacityBlocked) {
@@ -2368,32 +2487,49 @@ public final class MaintenanceEventLoop
   /** Applies exactly one already-published lifecycle record in its lane order. */
   private void processWriterLifecycleRecord(WriterLifecycleLane lane) {
     if (writerRemovalRecord.operation == WriterLifecycleLane.REMOVE
-        && writerRemovalRecord.entry != null) {
+        && (writerRemovalRecord.entry != null || writerRemovalRecord.entryAddress != 0L)) {
+      // The mapping is already unlinked, so the record's primitives are the only handle we need.
+      // The transient carries the RETIRED lifecycle tag, matching the object the actor would have
+      // observed after markRetired; a stale record must not revive a recycled block.
+      Entry entry = writerRemovalRecord.entry;
+      if (entry == null) {
+        entry =
+            new Entry(
+                writerRemovalRecord.entryAddress,
+                writerRemovalRecord.keyLength,
+                writerRemovalRecord.valueAddress | Entry.VALUE_RETIRED);
+      }
       if (evictionNotifier != null && writerRemovalRecord.cause != null) {
         try {
           evictionNotifier.notify(
-              writerRemovalRecord.entry,
-              writerRemovalRecord.valueAddress,
-              writerRemovalRecord.cause);
+              entry, writerRemovalRecord.valueAddress, writerRemovalRecord.cause);
         } catch (Throwable ignored) {
           // Listener failures must not prevent native retirement.
         }
       }
-      processEntry(writerRemovalRecord.entry, Entry.PENDING_REMOVE);
+      processEntry(entry, Entry.PENDING_REMOVE);
       // The reliable lifecycle record is the last owner allowed to touch this native metadata.
       // Clear stale advisory queue/retry bits before the key block is retired; otherwise a later
       // stale queue node can keep EntryLinks alive forever.
-      writerRemovalRecord.entry.clearStalePendingFlags();
-      releaseLinksBeforeKeyRetirement(writerRemovalRecord.entry);
+      entry.clearStalePendingFlags();
+      releaseLinksBeforeKeyRetirement(entry);
       retireActorValueBlock(writerRemovalRecord.valueAddress, writerRemovalRecord.allocation);
-      retireActorValue(
-          writerRemovalRecord.entry.nativeKeyAddress,
-          writerRemovalRecord.entry.nativeKeyAllocationLength());
+      retireActorValue(entry.nativeKeyAddress, entry.nativeKeyAllocationLength());
     } else if (writerRemovalRecord.operation == WriterLifecycleLane.MUTATION
-        && writerRemovalRecord.entry != null) {
+        && (writerRemovalRecord.entry != null || writerRemovalRecord.entryAddress != 0L)) {
+      // Mutation records keep the live entry: the actor must observe the latest published value,
+      // and the entry's heap value word still reports RETIRED after its block is recycled.
+      Entry entry = writerRemovalRecord.entry;
+      if (entry == null) {
+        entry =
+            new Entry(
+                writerRemovalRecord.entryAddress,
+                writerRemovalRecord.keyLength,
+                writerRemovalRecord.valueAddress);
+      }
       processEntry(
-          writerRemovalRecord.entry,
-          (int) writerRemovalRecord.valueAddress,
+          entry,
+          writerRemovalRecord.keyHash,
           writerRemovalRecord.allocation,
           writerRemovalRecord.generation);
     }
@@ -2500,7 +2636,7 @@ public final class MaintenanceEventLoop
       long seededValueAllocation,
       long seededMutationVersion,
       boolean hasSeed) {
-    long taggedAddress = entry.valueAddress;
+    long taggedAddress = entry.valueAddress();
     long address = Entry.rawValueAddress(taggedAddress);
     long deadlineNanos =
         address != 0L && Entry.hasTtl(taggedAddress)
@@ -2804,11 +2940,32 @@ public final class MaintenanceEventLoop
     return Math.min(AccessRing.LOW_WATERMARK + 1, saturatingIntAdd(current, addition));
   }
 
-  @Override
+  /** Compatibility overload that keeps the historical live-object semantics for direct callers. */
   public void accept(
       Entry entry, long observedValueAddress, long observedGeneration, int observedPolicyState) {
     if (isCurrent(entry)
-        && Entry.samePublishedValue(entry.valueAddress, observedValueAddress)
+        && Entry.samePublishedValue(entry.valueAddress(), observedValueAddress)
+        && entry.generation() == observedGeneration) {
+      policy.access(entry, observedPolicyState);
+      policy.recordAccessHit();
+    }
+  }
+
+  @Override
+  public void accept(
+      long entryAddress,
+      int keyHash,
+      long observedValueAddress,
+      long observedGeneration,
+      int observedPolicyState) {
+    // Samples are not inside QSBR: resolve through the index first, so a retired block is never
+    // dereferenced. A missing mapping means the sample is stale and may be dropped.
+    Entry entry = data.getByAddress(entryAddress, keyHash);
+    if (entry == null) {
+      return;
+    }
+    if (isCurrent(entry)
+        && Entry.samePublishedValue(entry.valueAddress(), observedValueAddress)
         && entry.generation() == observedGeneration) {
       policy.access(entry, observedPolicyState);
       policy.recordAccessHit();
@@ -2852,7 +3009,7 @@ public final class MaintenanceEventLoop
 
   @Override
   public void expire(Entry entry, long expectedGeneration, long expectedValueAddress) {
-    long taggedAddress = entry.valueAddress;
+    long taggedAddress = entry.valueAddress();
     long address = Entry.rawValueAddress(taggedAddress);
     if (taggedAddress != expectedValueAddress || address == 0L || !Entry.hasTtl(taggedAddress)) {
       rescheduleCurrentTimerAfterValueRace(entry, taggedAddress);
@@ -2869,7 +3026,7 @@ public final class MaintenanceEventLoop
         entry, false, expectedGeneration, expectedValueAddress, RemovalCause.EXPIRED)) {
       physicalExpired++;
     } else {
-      if (Entry.samePublishedValue(entry.valueAddress, expectedValueAddress) && isCurrent(entry)) {
+      if (Entry.samePublishedValue(entry.valueAddress(), expectedValueAddress) && isCurrent(entry)) {
         wheel.add(entry, deadline);
       }
     }
@@ -2912,7 +3069,7 @@ public final class MaintenanceEventLoop
       }
       writerHeld = true;
       if (entry.generation() != expectedGeneration
-          || !Entry.samePublishedValue(entry.valueAddress, expectedValueAddress)) {
+          || !Entry.samePublishedValue(entry.valueAddress(), expectedValueAddress)) {
         return false;
       }
       entry.markRetired();
@@ -2924,7 +3081,7 @@ public final class MaintenanceEventLoop
         physicallyRemoved =
             policyLinkId != 0
                 && links.policyState(policyLinkId) != Entry.POLICY_NONE
-                && data.remove(evictionKey.reset(entry, links.keyHash(policyLinkId))) == entry;
+                && data.removeByIdentity(entry.nativeKeyAddress, links.keyHash(policyLinkId));
       } else {
         // Expiry can encounter a timer-only record before its policy mutation is applied.  Keep
         // the existing identity helper for that cold path; it is not the capacity eviction hot
@@ -2938,7 +3095,7 @@ public final class MaintenanceEventLoop
         return false;
       }
       removed = true;
-      value = Entry.rawValueAddress(entry.valueAddress);
+      value = Entry.rawValueAddress(entry.valueAddress());
       if (eviction) {
         long valueAllocation =
             value == 0L ? 0L : ValueBlock.allocationLength(ValueBlock.length(value));
@@ -2955,7 +3112,7 @@ public final class MaintenanceEventLoop
       if (writerHeld && physicallyUnlinked(entry)) {
         try {
           removed = true;
-          value = Entry.rawValueAddress(entry.valueAddress);
+          value = Entry.rawValueAddress(entry.valueAddress());
           if (eviction) {
             long valueAllocation =
                 value == 0L ? 0L : ValueBlock.allocationLength(ValueBlock.length(value));
@@ -3022,7 +3179,7 @@ public final class MaintenanceEventLoop
           linkId != 0 && links.policyState(linkId) != Entry.POLICY_NONE
               ? links.keyHash(linkId)
               : target.keyHash();
-      return data.get(evictionKey.reset(target, keyHash)) == target;
+      return data.getByAddress(target.nativeKeyAddress, keyHash) == target;
     } catch (Throwable ignored) {
       // A failure during exceptional cleanup must not free a possibly still-mapped native entry.
       return true;
@@ -3171,7 +3328,7 @@ public final class MaintenanceEventLoop
       failure = appendShutdownFailure(failure, cleanupFailure);
     }
     for (Entry entry : data.values()) {
-      long value = Entry.rawValueAddress(entry.valueAddress);
+      long value = Entry.rawValueAddress(entry.valueAddress());
       try {
         // Internal shutdown owns the final ledger transition before clearing the Java map. This
         // keeps the LongAdder pair quiescent and lets the cache-side cold assertion reconcile to
@@ -3447,26 +3604,6 @@ public final class MaintenanceEventLoop
   }
 
   /** Actor-local CHM key adapter that compares by Entry identity and uses the mirrored hash. */
-  private static final class EvictionKey {
-    private Entry victim;
-    private int hash;
-
-    private EvictionKey reset(Entry victim, int keyHash) {
-      this.victim = victim;
-      this.hash = keyHash;
-      return this;
-    }
-
-    @Override
-    public int hashCode() {
-      return hash;
-    }
-
-    @Override
-    public boolean equals(Object other) {
-      return other == victim;
-    }
-  }
 
   private static final class WorkDecision {
     private int requested;

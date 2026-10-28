@@ -135,7 +135,7 @@ public final class MaintenancePolicy implements AutoCloseable {
   }
 
   public void add(Entry entry) {
-    long valueAddress = Entry.rawValueAddress(entry.valueAddress);
+    long valueAddress = Entry.rawValueAddress(entry.valueAddress());
     long valueAllocation =
         valueAddress == 0L ? 0L : ValueBlock.allocationLength(ValueBlock.length(valueAddress));
     add(entry, valueAllocation, entry.keyHash());

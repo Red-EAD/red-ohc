@@ -216,7 +216,7 @@ public class MaintenanceEventLoopTest {
     assertEquals(ring.droppedCount(), 1L);
 
     int drained = 0;
-    while (ring.poll((entry, address, generation, policyState) -> {})) {
+    while (ring.poll((entry, ignoredHash, address, generation, policyState) -> {})) {
       drained++;
     }
     assertEquals(drained, 8_192);
@@ -1617,7 +1617,7 @@ public class MaintenanceEventLoopTest {
       assertTrue(entry.claimWriter());
       entry.markRetired();
       assertTrue(data.remove(entry, entry));
-      entry.valueAddress = 0L;
+      entry.valueAddress(0L);
       entry.finishWriter();
 
       WriterLifecycleJournal journal = new WriterLifecycleJournal(1);
@@ -2576,7 +2576,7 @@ public class MaintenanceEventLoopTest {
 
       assertTrue(entry.claimWriter());
       entry.currentValueAllocation(latestAllocation);
-      entry.valueAddress = Entry.tagValueAddress(latestValue, true);
+      entry.valueAddress(Entry.tagValueAddress(latestValue, true));
       entry.finishWriter();
       MaintenanceTestSupport.publishMutation(loop, entry, Entry.PENDING_UPDATE);
       assertEquals(
@@ -2646,7 +2646,7 @@ public class MaintenanceEventLoopTest {
 
       assertTrue(entry.claimWriter());
       entry.currentValueAllocation(latestAllocation);
-      entry.valueAddress = latestValue;
+      entry.valueAddress(latestValue);
       assertFalse(loop.prepareMutation(entry, Entry.PENDING_UPDATE));
       entry.finishWriter();
       assertEquals(entry.mutationVersion(), saturated ? version : version + 1L);
@@ -2736,7 +2736,7 @@ public class MaintenanceEventLoopTest {
       invokeProcessEntry(loop, entry);
       assertTrue(entry.isMutationRetryRequested());
 
-      entry.valueAddress = Entry.tagValueAddress(value, true);
+      entry.valueAddress(Entry.tagValueAddress(value, true));
       entry.finishWriter();
       MaintenanceTestSupport.publishMutation(loop, entry, Entry.PENDING_UPDATE);
       MaintenanceTestSupport.start(loop);
@@ -2785,7 +2785,7 @@ public class MaintenanceEventLoopTest {
                 assertTrue(entry.claimWriter());
                 writerClaimed.countDown();
                 assertTrue(allowPublication.await(1L, TimeUnit.SECONDS));
-                entry.valueAddress = Entry.tagValueAddress(value, true);
+                entry.valueAddress(Entry.tagValueAddress(value, true));
                 entry.finishWriter();
                 MaintenanceTestSupport.publishMutation(loop, entry, Entry.PENDING_UPDATE);
               } catch (Throwable failure) {
@@ -3144,9 +3144,10 @@ public class MaintenanceEventLoopTest {
               "requestCapacityMaintenanceIfBlocked", Entry.class);
       wake.setAccessible(true);
       setBooleanField(loop, "capacityBlocked", true);
-      Field blockedEntry = MaintenanceEventLoop.class.getDeclaredField("capacityBlockedEntry");
+      Field blockedEntry =
+          MaintenanceEventLoop.class.getDeclaredField("capacityBlockedEntryAddress");
       blockedEntry.setAccessible(true);
-      blockedEntry.set(loop, blocked);
+      blockedEntry.setLong(loop, blocked.nativeKeyAddress);
       AtomicInteger requestedWork = (AtomicInteger) getField(loop, "requestedWork");
 
       requestedWork.set(0);

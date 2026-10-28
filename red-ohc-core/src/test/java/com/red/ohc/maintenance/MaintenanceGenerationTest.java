@@ -40,12 +40,12 @@ public class MaintenanceGenerationTest {
     try {
       long generation = entry.generation();
       assertTrue(entry.claimWriter());
-      entry.valueAddress = newValue;
+      entry.valueAddress(newValue);
       entry.finishWriter();
 
       assertFalse(worker.removeFromMap(entry, false, generation, oldValue));
       assertSame(data.get(entry), entry);
-      assertEquals(entry.valueAddress, newValue);
+      assertEquals(entry.valueAddress(), newValue);
     } finally {
       readers.clear();
       readers.close();
@@ -116,7 +116,7 @@ public class MaintenanceGenerationTest {
             readers, Long.MAX_VALUE);
     try {
       assertTrue(entry.claimWriter());
-      assertFalse(worker.removeFromMap(entry, true, entry.generation(), entry.valueAddress));
+      assertFalse(worker.removeFromMap(entry, true, entry.generation(), entry.valueAddress()));
       assertSame(data.get(entry), entry);
     } finally {
       entry.finishWriter();

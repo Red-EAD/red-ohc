@@ -23,7 +23,7 @@ public final class ValueBlock {
         createdAtMillis <= 0L ? 0 : (int) (createdAtMillis / MILLIS_PER_SECOND));
   }
 
-  /** The deadline is immutable after publication; Entry.valueAddress publishes the native block. */
+  /** The deadline is immutable after publication; Entry.valueAddress() publishes the native block. */
   public static long deadlineNanos(long address) {
     return NativeMemory.getLong(address + DEADLINE_NANOS);
   }

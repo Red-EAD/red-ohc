@@ -4,13 +4,16 @@ import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 
 import com.red.ohc.index.Entry;
 
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
+
 /** Fixed-capacity SPSC access sampler: the business thread publishes, the worker consumes. */
 public final class AccessRing {
   static final int CAPACITY = 8_192;
   public static final int HIGH_WATERMARK = CAPACITY / 2;
   public static final int LOW_WATERMARK = HIGH_WATERMARK / 2;
   private static final int MASK = CAPACITY - 1;
-  private final Entry[] entries = new Entry[CAPACITY];
+  private final long[] entryAddresses = new long[CAPACITY];
+  private final int[] keyHashes = new int[CAPACITY];
   private final long[] valueAddresses = new long[CAPACITY];
   private final long[] generations = new long[CAPACITY];
   private final int[] policyStates = new int[CAPACITY];
@@ -33,8 +36,20 @@ public final class AccessRing {
     this.nonEmptySignal = nonEmptySignal;
   }
 
+  /** Compatibility overload for callers that still hold the entry object. */
   public boolean offer(
-      Entry entry,
+      Entry entry, long observedValueAddress, long observedGeneration, int observedPolicyState) {
+    return offer(
+        entry == null ? 0L : entry.nativeKeyAddress,
+        entry == null ? 0 : entry.keyHash(),
+        observedValueAddress,
+        observedGeneration,
+        observedPolicyState);
+  }
+
+  public boolean offer(
+      long entryAddress,
+      int keyHash,
       long observedValueAddress,
       long observedGeneration,
       int observedPolicyState) {
@@ -48,7 +63,8 @@ public final class AccessRing {
       }
     }
     int slot = current & MASK;
-    entries[slot] = entry;
+    entryAddresses[slot] = entryAddress;
+    keyHashes[slot] = keyHash;
     valueAddresses[slot] = observedValueAddress;
     generations[slot] = observedGeneration;
     policyStates[slot] = observedPolicyState;
@@ -92,12 +108,15 @@ public final class AccessRing {
     try {
       while (processed < target) {
         int slot = (current + processed) & MASK;
-        Entry entry = entries[slot];
+        long entryAddress = entryAddresses[slot];
+        int keyHash = keyHashes[slot];
         long observedValueAddress = valueAddresses[slot];
         long observedGeneration = generations[slot];
         int observedPolicyState = policyStates[slot];
-        consumer.accept(entry, observedValueAddress, observedGeneration, observedPolicyState);
-        entries[slot] = null;
+        consumer.accept(
+            entryAddress, keyHash, observedValueAddress, observedGeneration, observedPolicyState);
+        entryAddresses[slot] = 0L;
+        keyHashes[slot] = 0;
         valueAddresses[slot] = 0L;
         generations[slot] = 0L;
         policyStates[slot] = 0;

@@ -5,5 +5,9 @@ import com.red.ohc.index.Entry;
 @FunctionalInterface
 public interface AccessConsumer {
   void accept(
-      Entry entry, long observedValueAddress, long observedGeneration, int observedPolicyState);
+      long entryAddress,
+      int keyHash,
+      long observedValueAddress,
+      long observedGeneration,
+      int observedPolicyState);
 }

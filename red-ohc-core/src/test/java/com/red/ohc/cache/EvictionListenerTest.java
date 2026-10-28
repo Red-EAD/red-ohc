@@ -481,7 +481,7 @@ public final class EvictionListenerTest {
       assertTrue(
           (Boolean)
               remove.invoke(
-                  worker, entry, true, entry.generation(), entry.valueAddress, RemovalCause.SIZE));
+                  worker, entry, true, entry.generation(), entry.valueAddress(), RemovalCause.SIZE));
     } catch (ReflectiveOperationException failure) {
       throw new AssertionError("failed to trigger actor eviction", failure);
     }

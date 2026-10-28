@@ -24,7 +24,9 @@ import com.red.ohc.api.Ticker;
 import com.red.ohc.codec.KeyEncoder;
 import com.red.ohc.codec.LookupKey;
 import com.red.ohc.index.ChmSizing;
+import com.red.ohc.index.ChmSlotIndex;
 import com.red.ohc.index.Entry;
+import com.red.ohc.index.SlotIndex;
 import com.red.ohc.maintenance.EntryLinks;
 import com.red.ohc.maintenance.LogicalAdmission;
 import com.red.ohc.maintenance.MaintenanceEventLoop;
@@ -52,7 +54,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
   private static final int EXPIRED_REMOVED = 1;
   private static final int EXPIRED_WRITER_BUSY = -2;
 
-  final ConcurrentHashMap<Entry, Entry> data;
+  final SlotIndex data;
   private final CacheSerializer<K> keySerializer;
   private final CacheSerializer<V> valueSerializer;
   private final EvictionListener<K, V> evictionListener;
@@ -101,7 +103,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
     long limit = countBounded ? maxSize : capacity;
     long entryEstimate = countBounded ? maxSize : 0L;
     int initialCapacity = ChmSizing.constructorCapacity(entryEstimate, limit);
-    this.data = new ConcurrentHashMap<>(initialCapacity, 0.75f, 1);
+    this.data = new ChmSlotIndex(new ConcurrentHashMap<>(initialCapacity, 0.75f, 1));
     this.writerLifecycleJournal = new WriterLifecycleJournal();
     this.memory = new NativeMemory.Memory();
     this.readers = new ReaderRegistry(this.memory);
@@ -366,7 +368,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
           if (entry == null || valueIfLive(entry) == 0L) {
             return false;
           }
-          expectedTaggedValue = entry.valueAddress;
+          expectedTaggedValue = entry.valueAddress();
           expectedGeneration = entry.generation();
           V current = snapshotValueEntered(context, entry, expectedTaggedValue);
           if (!Objects.equals(expected, current)) {
@@ -433,7 +435,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
           if (entry == null) {
             return false;
           }
-          expectedTaggedValue = entry.valueAddress;
+          expectedTaggedValue = entry.valueAddress();
           preReadDeadline = preReadValueDeadline(expectedTaggedValue);
           if (valueIfLive(entry, expectedTaggedValue, preReadDeadline, deadlineClock.nowNanos())
               == 0L) {
@@ -487,7 +489,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
           if (entry == null || valueIfLive(entry) == 0L) {
             return null;
           }
-          expectedTaggedValue = entry.valueAddress;
+          expectedTaggedValue = entry.valueAddress();
           expectedGeneration = entry.generation();
         } finally {
           exit(context);
@@ -633,7 +635,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
         }
       } finally {
         if (probeOwned) {
-          long value = Entry.rawValueAddress(probe.valueAddress);
+          long value = Entry.rawValueAddress(probe.valueAddress());
           boolean probeVisible = probeMayBeMapped && isMappedEntry(probe);
           if (value != 0L && !probeVisible) {
             freeBlock(value, probe.currentValueAllocation());
@@ -777,7 +779,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       // native value read and capture the pointer only after the value-protection publication.
       enterWriterValueReader(context);
       valueReaderEntered = true;
-      long observedTaggedValue = current.valueAddress;
+      long observedTaggedValue = current.valueAddress();
       // The deadline is immutable per published value; one early read serves both the pre-claim
       // and post-claim liveness checks below (the latter revalidates with a fresh now).
       long preReadDeadline = preReadValueDeadline(observedTaggedValue);
@@ -813,7 +815,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
         return null;
       }
 
-      long writerTaggedValue = current.valueAddress;
+      long writerTaggedValue = current.valueAddress();
       V previous =
           liveValue == 0L ? null : snapshotValueEntered(context, current, writerTaggedValue);
       exit(context);
@@ -829,7 +831,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       }
       attempt.replacement = replacement;
       attempt.needsPreparation = true;
-      attempt.expectedTaggedValue = current.valueAddress;
+      attempt.expectedTaggedValue = current.valueAddress();
       attempt.oldValue = Entry.rawValueAddress(attempt.expectedTaggedValue);
       attempt.oldAllocation = currentValueAllocation(current);
       if (attempt.oldValue != 0L && attempt.oldAllocation == 0L) {
@@ -878,7 +880,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       return null;
     }
     if (!current.isAlive()
-        || !Entry.samePublishedValue(current.valueAddress, attempt.expectedTaggedValue)
+        || !Entry.samePublishedValue(current.valueAddress(), attempt.expectedTaggedValue)
         || current.generation() != attempt.expectedGeneration
         || !claimWriter(current)) {
       attempt.retry = true;
@@ -886,7 +888,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       return current;
     }
     attempt.writerHeld = true;
-    if (!Entry.samePublishedValue(current.valueAddress, attempt.expectedTaggedValue)
+    if (!Entry.samePublishedValue(current.valueAddress(), attempt.expectedTaggedValue)
         || current.generation() != attempt.expectedGeneration) {
       attempt.writerHeld = false;
       releaseWriter(current);
@@ -914,7 +916,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       long taggedValue =
           Entry.tagValueAddress(address, deadlineNanos != MonotonicDeadlineClock.NO_DEADLINE);
       probe.currentValueAllocation(allocation);
-      probe.valueAddress = taggedValue | Entry.VALUE_LOGICALLY_ABSENT;
+      probe.valueAddress(taggedValue | Entry.VALUE_LOGICALLY_ABSENT);
     } catch (Throwable failure) {
       freeBlock(address, allocation);
       throw failure;
@@ -1141,7 +1143,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       }
     }
     if (attempt.insertion && !attempt.probeInserted) {
-      long value = Entry.rawValueAddress(probe.valueAddress);
+      long value = Entry.rawValueAddress(probe.valueAddress());
       if (value != 0L) {
         try {
           freeBlock(value, probe.currentValueAllocation());
@@ -1185,11 +1187,14 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
   private void prepareComputeRemoval(
       ThreadContext context, Entry entry, ComputeAttempt<V> attempt) {
     WriterLifecycleLane lane = context.lifecycleLane();
-    long value = Entry.rawValueAddress(entry.valueAddress);
+    long value = Entry.rawValueAddress(entry.valueAddress());
     long valueAllocation = currentValueAllocation(entry);
     long sequence = lane.reserve();
     try {
-      lane.writeRemoval(sequence, entry, value, valueAllocation, entry.generation(), null);
+      lane.writeRemoval(sequence,
+entry.nativeKeyAddress,
+entry.keyLength(),
+value, valueAllocation, entry.generation(), null);
       entry.markRetired();
       attempt.lifecycleLane = lane;
       attempt.lifecycleSequence = sequence;
@@ -1673,7 +1678,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
   /** Cold same-key collision path; the candidate supplies the already serialized replacement. */
   private long handleInsertCollision(Entry candidate) {
     candidate.markDead();
-    long preparedReplacement = Entry.rawValueAddress(candidate.valueAddress);
+    long preparedReplacement = Entry.rawValueAddress(candidate.valueAddress());
     freeCandidateKey(candidate);
     return preparedReplacement;
   }
@@ -1758,7 +1763,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
           throw new IllegalStateException("new cache entry writer claim failed");
         }
         candidateWriterHeld = true;
-        winner = data.putIfAbsent(candidate, candidate);
+        winner = data.putIfAbsent(candidate);
       } catch (Throwable failure) {
         if (isMappedEntry(candidate)) {
           // The CHM node is already visible. Keep the candidate for terminal shutdown instead of
@@ -2024,7 +2029,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       // The Entry writer claim prevents every path that can unlink, retire, or replace this Entry
       // from changing its value address or generation. Read the publication state once while the
       // claim is held; no second ReaderGuard is needed here.
-      long finalTaggedValue = entry.valueAddress;
+      long finalTaggedValue = entry.valueAddress();
       long finalAddress = Entry.rawValueAddress(finalTaggedValue);
       long finalGeneration = Entry.generationOfStateWord(claimedStateWord);
       long finalAllocation = entry.currentValueAllocation();
@@ -2567,12 +2572,10 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
         initializeValueBlock(context, valueAddress, deadlineNanos, valueLength);
         writeValue(context, ValueBlock.payloadAddress(valueAddress), value, valueLength);
       }
-      Entry entry =
-          new Entry(
-              keyAddress,
-              keyLength,
-              Entry.absentTaggedValue(
-                  valueAddress, deadlineNanos != MonotonicDeadlineClock.NO_DEADLINE));
+      long initialTagged =
+          Entry.absentTaggedValue(
+              valueAddress, deadlineNanos != MonotonicDeadlineClock.NO_DEADLINE);
+      Entry entry = new Entry(keyAddress, keyLength, initialTagged);
       entry.initializeKeyHash(hash);
       entry.initializeNativeMetadata();
       entry.currentValueAllocation(valueAllocation);
@@ -2648,7 +2651,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
     long claimedStateWord;
     try {
       entry = data.get(context.lookupKey);
-      probedTaggedValue = entry == null ? 0L : entry.valueAddress;
+      probedTaggedValue = entry == null ? 0L : entry.valueAddress();
       preReadDeadline =
           entry == null ? 0L : preReadValueDeadline(probedTaggedValue);
       // Keep the replaceable value protected until the initial writer claim is attempted.
@@ -2734,14 +2737,14 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       enterWriterReader(context);
       readerEntered = true;
       if (!entry.isAlive()
-          || data.get(entry) != entry
+          || data.getByAddress(entry.nativeKeyAddress, entry.keyHash()) != entry
           || (expectedTaggedValue != 0L
-              && (!Entry.samePublishedValue(entry.valueAddress, expectedTaggedValue)
+              && (!Entry.samePublishedValue(entry.valueAddress(), expectedTaggedValue)
                   || entry.generation() != expectedGeneration))) {
         return false;
       }
       if (expectedTaggedValue != 0L
-          && (!Entry.samePublishedValue(entry.valueAddress, expectedTaggedValue)
+          && (!Entry.samePublishedValue(entry.valueAddress(), expectedTaggedValue)
               || entry.generation() != expectedGeneration)) {
         return false;
       }
@@ -2750,7 +2753,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       long value =
           requireLiveMapping
               ? valueIfLiveWhileWriterHeld(entry, probedTaggedValue, preReadDeadline)
-              : Entry.rawValueAddress(entry.valueAddress);
+              : Entry.rawValueAddress(entry.valueAddress());
       long valueAllocation = value == 0L ? 0L : currentValueAllocation(entry);
       if (requireLiveMapping && value == 0L) {
         return false;
@@ -2790,11 +2793,14 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
     WriterLifecycleLane lane = context.lifecycleLane();
     try {
       if (previous != null) {
-        previous.value = snapshotValueEntered(context, entry, entry.valueAddress);
+        previous.value = snapshotValueEntered(context, entry, entry.valueAddress());
       }
       lifecycleSequence = lane.reserve();
       lifecyclePrepared = true;
-      lane.writeRemoval(lifecycleSequence, entry, value, valueAllocation, entry.generation(), null);
+      lane.writeRemoval(lifecycleSequence,
+entry.nativeKeyAddress,
+entry.keyLength(),
+value, valueAllocation, entry.generation(), null);
       entry.markRetired();
       if (!context.removeEntryIfSame(data, entry)) {
         entry.restoreAlive();
@@ -2859,7 +2865,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
     boolean serializedValueEntered = false;
     try {
       Entry entry = data.get(context.lookupKey);
-      long observedTaggedValue = entry == null ? 0L : entry.valueAddress;
+      long observedTaggedValue = entry == null ? 0L : entry.valueAddress();
       long value =
           valueIfLive(
               entry,
@@ -2905,7 +2911,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
 
   /** Materializes the old value while the Entry writer claim prevents retirement or replacement. */
   private V snapshotValueWhileWriterHeld(ThreadContext context, Entry entry, long taggedValue) {
-    if (entry.valueAddress != taggedValue
+    if (entry.valueAddress() != taggedValue
         || !isAliveTaggedValue(taggedValue)
         || taggedValue == 0L) {
       return null;
@@ -2924,11 +2930,11 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
     ThreadContext context = contexts.get();
     enter(context);
     try {
-      if (!entry.isAlive() || data.get(entry) != entry || valueIfLive(entry) == 0L) {
+      if (!entry.isAlive() || data.getByAddress(entry.nativeKeyAddress, entry.keyHash()) != entry || valueIfLive(entry) == 0L) {
         return null;
       }
       K key = deserialize(context, keySerializer, entry.nativeKeyBytesAddress(), entry.keyLength());
-      V value = snapshotValueEntered(context, entry, entry.valueAddress);
+      V value = snapshotValueEntered(context, entry, entry.valueAddress());
       return value == null ? null : new java.util.AbstractMap.SimpleImmutableEntry<>(key, value);
     } finally {
       exit(context);
@@ -2942,12 +2948,12 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       while (iterator.hasNext()) {
         Map.Entry<Entry, Entry> node = iterator.next();
         Entry entry = node.getKey();
-        if (!entry.isAlive() || data.get(entry) != entry || valueIfLive(entry) == 0L) {
+        if (!entry.isAlive() || data.getByAddress(entry.nativeKeyAddress, entry.keyHash()) != entry || valueIfLive(entry) == 0L) {
           continue;
         }
         K key =
             deserialize(context, keySerializer, entry.nativeKeyBytesAddress(), entry.keyLength());
-        V value = snapshotValueEntered(context, entry, entry.valueAddress);
+        V value = snapshotValueEntered(context, entry, entry.valueAddress());
         if (value != null) {
           return new java.util.AbstractMap.SimpleImmutableEntry<>(key, value);
         }
@@ -2981,7 +2987,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
     ThreadContext context = contexts.get();
     enter(context);
     try {
-      if (!entry.isAlive() || data.get(entry) != entry || valueIfLive(entry) == 0L) {
+      if (!entry.isAlive() || data.getByAddress(entry.nativeKeyAddress, entry.keyHash()) != entry || valueIfLive(entry) == 0L) {
         return null;
       }
       return deserialize(context, keySerializer, entry.nativeKeyBytesAddress(), entry.keyLength());
@@ -2994,10 +3000,10 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
     ThreadContext context = contexts.get();
     enter(context);
     try {
-      if (!entry.isAlive() || data.get(entry) != entry || valueIfLive(entry) == 0L) {
+      if (!entry.isAlive() || data.getByAddress(entry.nativeKeyAddress, entry.keyHash()) != entry || valueIfLive(entry) == 0L) {
         return null;
       }
-      return snapshotValueEntered(context, entry, entry.valueAddress);
+      return snapshotValueEntered(context, entry, entry.valueAddress());
     } finally {
       exit(context);
     }
@@ -3023,7 +3029,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
     boolean present;
     try {
       Entry entry = data.get(context.lookupKey);
-      long observedTaggedValue = entry == null ? 0L : entry.valueAddress;
+      long observedTaggedValue = entry == null ? 0L : entry.valueAddress();
       long observedNowNanos = Entry.hasTtl(observedTaggedValue) ? deadlineClock.nowNanos() : 0L;
       long value = valueIfLive(entry, observedTaggedValue, observedNowNanos);
       if (value == 0L) {
@@ -3123,7 +3129,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
     }
     int removed = 0;
     try {
-      Iterator<Map.Entry<Entry, Entry>> iterator = data.entrySet().iterator();
+      Iterator<Map.Entry<Entry, Entry>> iterator = data.entryIterator();
       while (true) {
         Entry entry;
         enterWriterReader(context);
@@ -3173,7 +3179,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
 
   private boolean getDirectEntered(
       ThreadContext context, Entry entry, DirectValueConsumer consumer) {
-    long observedTaggedValue = entry == null ? 0L : entry.valueAddress;
+    long observedTaggedValue = entry == null ? 0L : entry.valueAddress();
     long value =
         valueIfLive(
             entry,
@@ -3228,7 +3234,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
               K key = Objects.requireNonNull(iterator.next(), "key");
               KeyEncoder.encode(keySerializer, key, context);
               Entry entry = data.get(context.lookupKey);
-              long observedTaggedValue = entry == null ? 0L : entry.valueAddress;
+              long observedTaggedValue = entry == null ? 0L : entry.valueAddress();
               long value;
               if (Entry.hasTtl(observedTaggedValue)) {
                 if (!bulkClockRead) {
@@ -3338,7 +3344,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
               K key = Objects.requireNonNull(iterator.next(), "key");
               KeyEncoder.encode(keySerializer, key, context);
               Entry entry = data.get(context.lookupKey);
-              long observedTaggedValue = entry == null ? 0L : entry.valueAddress;
+              long observedTaggedValue = entry == null ? 0L : entry.valueAddress();
               long value;
               if (Entry.hasTtl(observedTaggedValue)) {
                 if (!bulkClockRead) {
@@ -3474,7 +3480,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       Entry current = data.get(lookup);
       if (valueIfLive(current) != 0L) {
         if (previous != null) {
-          V observed = snapshotValueEntered(context, current, current.valueAddress);
+          V observed = snapshotValueEntered(context, current, current.valueAddress());
           if (observed == null && valueIfLive(current) == 0L) {
             // The live check and value materialization crossed the TTL boundary. Fall through to
             // the insertion path instead of reporting a false existing mapping.
@@ -3591,7 +3597,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
           if (!winner.isAlive()) {
             continue;
           }
-          taggedValue = winner.valueAddress;
+          taggedValue = winner.valueAddress();
           generation = winner.generation();
           long nowNanos = deadlineClock.nowNanos();
           long liveValue = valueIfLive(winner, taggedValue, nowNanos);
@@ -3701,7 +3707,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
 
       enterWriterValueReader(context);
       readerEntered = true;
-      long taggedValue = entry.valueAddress;
+      long taggedValue = entry.valueAddress();
       long value = Entry.rawValueAddress(taggedValue);
       if (entry.generation() != expectedGeneration
           || taggedValue != expectedValueAddress
@@ -3717,7 +3723,11 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       lifecyclePrepared = true;
       lane.writeRemoval(
           lifecycleSequence,
-          entry,
+
+          entry.nativeKeyAddress,
+
+          entry.keyLength(),
+
           value,
           valueAllocation,
           entry.generation(),
@@ -3878,7 +3888,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
     return memory.allocated();
   }
 
-  ConcurrentHashMap<Entry, Entry> dataForTest() {
+  SlotIndex dataForTest() {
     return data;
   }
 
@@ -4067,14 +4077,14 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       boolean writerHeld = false;
       try {
         if (!entry.isAlive()
-            || !Entry.samePublishedValue(entry.valueAddress, expectedTaggedValue)) {
+            || !Entry.samePublishedValue(entry.valueAddress(), expectedTaggedValue)) {
           return;
         }
         if (!claimWriter(entry)) {
           return;
         }
         writerHeld = true;
-        if (!Entry.samePublishedValue(entry.valueAddress, expectedTaggedValue)) {
+        if (!Entry.samePublishedValue(entry.valueAddress(), expectedTaggedValue)) {
           return;
         }
         long value = Entry.rawValueAddress(expectedTaggedValue);
@@ -4243,7 +4253,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       if (logicalAdmission.isOverTarget()) {
         worker.requestCapacityMaintenance();
       } else {
-        worker.requestCapacityMaintenanceIfBlocked(entry);
+        worker.requestCapacityMaintenanceIfBlocked(entry.nativeKeyAddress);
       }
     }
     return released;
@@ -4260,7 +4270,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       if (capacityWake) {
         worker.requestCapacityMaintenance();
       } else {
-        worker.requestCapacityMaintenanceIfBlocked(entry);
+        worker.requestCapacityMaintenanceIfBlocked(entry.nativeKeyAddress);
       }
     }
   }
@@ -4281,7 +4291,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
       publishReaderMutation(entry);
       return;
     }
-    if (!Entry.samePublishedValue(entry.valueAddress, expectedTaggedValue)) {
+    if (!Entry.samePublishedValue(entry.valueAddress(), expectedTaggedValue)) {
       return;
     }
     if (!claimWriter(entry)) {
@@ -4289,7 +4299,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
     }
     boolean publishMutation = false;
     try {
-      if (Entry.samePublishedValue(entry.valueAddress, expectedTaggedValue)) {
+      if (Entry.samePublishedValue(entry.valueAddress(), expectedTaggedValue)) {
         markLogicallyAbsent(entry);
         publishMutation = true;
       }
@@ -4411,7 +4421,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
     if (entry == null) {
       return 0L;
     }
-    long taggedValue = entry.valueAddress;
+    long taggedValue = entry.valueAddress();
     if (!isAliveTaggedValue(taggedValue)
         || taggedValue == 0L
         || Entry.isAbsentTaggedValue(taggedValue)) {
@@ -4476,7 +4486,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
 
   private long valueIfLiveWhileWriterHeld(
       Entry entry, long probedTaggedValue, long preReadDeadline) {
-    long taggedValue = entry.valueAddress;
+    long taggedValue = entry.valueAddress();
     if (taggedValue == 0L
         || !isAliveTaggedValue(taggedValue)
         || Entry.isAbsentTaggedValue(taggedValue)) {
@@ -4584,7 +4594,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
 
   private void publishValue(Entry entry, long taggedValueAddress) {
     // A replacement must keep the logical-absence tag: completeReplacement counts on it.
-    entry.valueAddress = taggedValueAddress | (entry.valueAddress & Entry.VALUE_LOGICALLY_ABSENT);
+    entry.valueAddress(taggedValueAddress | (entry.valueAddress() & Entry.VALUE_LOGICALLY_ABSENT));
   }
 
   private void clearValue(Entry entry) {
@@ -4645,7 +4655,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
   }
 
   private void freeEntry(Entry entry, long valueAllocation) {
-    freeBlock(Entry.rawValueAddress(entry.valueAddress), valueAllocation);
+    freeBlock(Entry.rawValueAddress(entry.valueAddress()), valueAllocation);
     freeBlock(entry.nativeKeyAddress, entry.nativeKeyAllocationLength());
   }
 
@@ -4664,7 +4674,7 @@ public final class OffHeapCache<K, V> implements OHCache<K, V> {
     if (allocation != 0L) {
       return allocation;
     }
-    long address = Entry.rawValueAddress(entry.valueAddress);
+    long address = Entry.rawValueAddress(entry.valueAddress());
     return address == 0L ? 0L : ValueBlock.allocationLength(ValueBlock.length(address));
   }
 }

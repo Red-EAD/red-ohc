@@ -47,7 +47,7 @@ final class MapViews<K, V> {
     private final Iterator<
             Map.Entry<
                 Entry, Entry>>
-        delegate = cache.data.entrySet().iterator();
+        delegate = cache.data.entryIterator();
     private Map.Entry<K, V> next;
     private Map.Entry<K, V> last;
     private boolean prepared;

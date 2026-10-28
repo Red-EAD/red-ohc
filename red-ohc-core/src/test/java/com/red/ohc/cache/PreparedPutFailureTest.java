@@ -70,7 +70,7 @@ public final class PreparedPutFailureTest {
             .keySerializer(BYTES)
             .valueSerializer(BYTES)
             .buildTyped();
-    ConcurrentHashMap<Entry, Entry> original = cache.data;
+    ConcurrentHashMap<Entry, Entry> original = cache.data.backingMapForTest();
     MaintenanceEventLoop worker = (MaintenanceEventLoop) field(cache, "worker");
     NativeMemory.Memory memory = (NativeMemory.Memory) field(cache, "memory");
     Field dataField = OffHeapCache.class.getDeclaredField("data");
@@ -134,10 +134,10 @@ public final class PreparedPutFailureTest {
               return entry;
             }
           };
-      dataField.set(cache, failingLookup);
+      dataField.set(cache, new com.red.ohc.index.ChmSlotIndex(failingLookup));
       CacheMaintenanceException failure =
           expectThrows(CacheMaintenanceException.class, () -> cache.put(key, new byte[length]));
-      dataField.set(cache, original);
+      dataField.set(cache, new com.red.ohc.index.ChmSlotIndex(original));
 
       assertSame(failure.getCause(), injected, "cleanup must retain the original failure");
       if (cleanupFails) {
@@ -159,7 +159,7 @@ public final class PreparedPutFailureTest {
       throw failure;
     } finally {
       try {
-        dataField.set(cache, original);
+        dataField.set(cache, new com.red.ohc.index.ChmSlotIndex(original));
         if (arena != null) {
           retirementHook.invoke(arena, (Object) null);
         }

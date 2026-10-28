@@ -501,7 +501,7 @@ public class OffHeapCacheTest {
         cache.put("key", "old");
         cache.flushAsync().join();
         Entry entry = cache.dataForTest().values().iterator().next();
-        long oldTaggedValue = entry.valueAddress;
+        long oldTaggedValue = entry.valueAddress();
         assertFalse(Entry.hasTtl(oldTaggedValue));
         NativeMemory.putLong(Entry.rawValueAddress(oldTaggedValue), 1L);
 
@@ -534,7 +534,7 @@ public class OffHeapCacheTest {
         cache.put("key", "old");
         cache.flushAsync().join();
         Entry entry = cache.dataForTest().values().iterator().next();
-        long oldTaggedValue = entry.valueAddress;
+        long oldTaggedValue = entry.valueAddress();
         assertFalse(Entry.hasTtl(oldTaggedValue));
         NativeMemory.putLong(Entry.rawValueAddress(oldTaggedValue), 1L);
 
@@ -574,7 +574,7 @@ public class OffHeapCacheTest {
         cache.put("key", "old", 0L);
         cache.flushAsync().join();
         Entry entry = cache.dataForTest().values().iterator().next();
-        long oldTaggedValue = entry.valueAddress;
+        long oldTaggedValue = entry.valueAddress();
         assertFalse(Entry.hasTtl(oldTaggedValue));
         NativeMemory.putLong(Entry.rawValueAddress(oldTaggedValue), 1L);
 
@@ -1008,7 +1008,7 @@ public class OffHeapCacheTest {
 
         assertEquals(serializedSizeCalls.get(), 2L);
         assertEquals(cache.get("key"), "new");
-        long taggedValue = cache.data.get(entry).valueAddress;
+        long taggedValue = cache.data.get(entry).valueAddress();
         long valueAddress = Entry.rawValueAddress(taggedValue);
         assertTrue(Entry.hasTtl(taggedValue));
         assertEquals(ValueBlock.deadlineNanos(valueAddress), 4_000_000_000L);
@@ -1139,7 +1139,7 @@ public class OffHeapCacheTest {
         cache.put("expired", "old", 2_000L);
         cache.flushAsync().join();
         expiredEntry = cache.data.values().iterator().next();
-        long oldValue = Entry.rawValueAddress(expiredEntry.valueAddress);
+        long oldValue = Entry.rawValueAddress(expiredEntry.valueAddress());
         ValueBlock.initialize(oldValue, 1L, ValueBlock.length(oldValue), 1L);
         nowNanos.set(2L);
         nowMillis.set(3_000L);

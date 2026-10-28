@@ -55,12 +55,16 @@ public final class CHMArchitectureTest {
               .buildTyped();
       Throwable cacheFailure1 = null;
       try {
-        assertTrue(cache.dataForTest() instanceof ConcurrentHashMap);
+        assertTrue(cache.dataForTest().backingMapForTest() instanceof ConcurrentHashMap);
         Field table = ConcurrentHashMap.class.getDeclaredField("table");
         table.setAccessible(true);
-        assertNull(table.get(cache.dataForTest()), "CHM must not be warmed by a sentinel Entry");
+        assertNull(
+            table.get(cache.dataForTest().backingMapForTest()),
+            "CHM must not be warmed by a sentinel Entry");
         cache.put("key", "value");
-        assertNotNull(table.get(cache.dataForTest()), "the first real mapping must initialize CHM");
+        assertNotNull(
+            table.get(cache.dataForTest().backingMapForTest()),
+            "the first real mapping must initialize CHM");
 
       } catch (Throwable cacheOperationFailure) {
         cacheFailure1 = cacheOperationFailure;

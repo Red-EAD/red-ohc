@@ -17,6 +17,10 @@ public final class SizeClasses {
 
   public static int indexForEntry(long entryBytes) {
     long required = WriterArena.PREFIX_BYTES + entryBytes;
+    if (required < 0L) {
+      // A negative requirement means a bogus allocation reached allocate/free.
+      throw new IllegalArgumentException("negative entry allocation: " + entryBytes);
+    }
     if (required > MAX_SLOT_BYTES) {
       return -1;
     }

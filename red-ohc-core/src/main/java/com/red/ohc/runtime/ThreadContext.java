@@ -10,6 +10,8 @@ import java.util.function.BiFunction;
 
 import com.red.ohc.codec.LookupKey;
 import com.red.ohc.index.Entry;
+import com.red.ohc.index.ChmSlotIndex;
+import com.red.ohc.index.SlotIndex;
 import com.red.ohc.maintenance.RetirementJournal;
 import com.red.ohc.maintenance.RetirementSegment;
 import com.red.ohc.maintenance.WriterLifecycleLane;
@@ -94,9 +96,13 @@ public final class ThreadContext {
   }
 
   /** Removes a CHM mapping only when its value is the exact Entry observed by this writer. */
-  public boolean removeEntryIfSame(
-      ConcurrentHashMap<Entry, Entry> data, Entry expected) {
+  public boolean removeEntryIfSame(SlotIndex data, Entry expected) {
     return identityRemoval.remove(data, expected);
+  }
+
+  /** Compatibility overload for callers that still own the authoritative CHM directly. */
+  public boolean removeEntryIfSame(ConcurrentHashMap<Entry, Entry> data, Entry expected) {
+    return identityRemoval.remove(new ChmSlotIndex(data), expected);
   }
 
   /** Reusable CHM remapping function; one instance is retained by each writer context. */
@@ -104,18 +110,11 @@ public final class ThreadContext {
     private Entry expected;
     private boolean removed;
 
-    public boolean remove(ConcurrentHashMap<Entry, Entry> data, Entry expected) {
+    public boolean remove(SlotIndex data, Entry expected) {
       if (data == null || expected == null) {
         throw new NullPointerException();
       }
-      this.expected = expected;
-      this.removed = false;
-      try {
-        data.compute(expected, this);
-        return removed;
-      } finally {
-        this.expected = null;
-      }
+      return data.removeIfPresent(expected);
     }
 
     @Override
@@ -880,9 +879,7 @@ public final class ThreadContext {
   public void bulkHit(Entry entry) {
     slot.localHits++;
     readSequence++;
-    if (shouldSampleAccess()) {
-      publishSampledAccess(entry, entry.valueAddress);
-    }
+    access(entry, entry.valueAddress());
     bulkReadChanged = true;
   }
 
@@ -910,7 +907,7 @@ public final class ThreadContext {
 
   /** Delivers every sampled hit to this thread's actor-owned access ring. */
   public void access(Entry entry) {
-    access(entry, entry == null ? 0L : entry.valueAddress);
+    access(entry, entry == null ? 0L : entry.valueAddress());
   }
 
   /** Delivers a sampled hit with the value token observed by the lookup. */
@@ -936,7 +933,13 @@ public final class ThreadContext {
       return;
     }
     long observedGeneration = entry.generation();
-    accessRing().offer(entry, observedValueAddress, observedGeneration, observedPolicyState);
+    accessRing()
+        .offer(
+            entry.nativeKeyAddress,
+            entry.keyHash(),
+            observedValueAddress,
+            observedGeneration,
+            observedPolicyState);
   }
 
   public void finishRead(long sequence) {

@@ -25,7 +25,7 @@ public final class KeyIndexHeaderTest {
     long allocation = Entry.keyAllocationLengthForKeyLength(16);
     long address = memory.allocate(allocation) + Entry.NATIVE_METADATA_BYTES;
     try {
-      NativeMemory.copy(bytes, 0, address, 16);
+      NativeMemory.copy(bytes, 0, address + Entry.keyBytesOffset(16), 16);
       Entry entry = new Entry(address, 16, 0L);
       entry.initializeKeyHash(0x9b7f4601);
       assertEquals(address, entry.nativeKeyBytesAddress());
@@ -61,7 +61,7 @@ public final class KeyIndexHeaderTest {
     long allocation = Entry.keyAllocationLengthForKeyLength(16);
     long address = memory.allocate(allocation) + Entry.NATIVE_METADATA_BYTES;
     try {
-      NativeMemory.copy(bytes, 0, address, 16);
+      NativeMemory.copy(bytes, 0, address + Entry.keyBytesOffset(16), 16);
       Entry entry = new Entry(address, 16, 0L);
       entry.initializeKeyHash(KeyHash.hash(bytes, 0, 16));
       LookupKey lookup = new LookupKey();

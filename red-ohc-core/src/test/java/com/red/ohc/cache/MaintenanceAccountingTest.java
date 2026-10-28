@@ -225,7 +225,7 @@ public class MaintenanceAccountingTest {
                       entry,
                       true,
                       entry.generation(),
-                      entry.valueAddress,
+                      entry.valueAddress(),
                       RemovalCause.SIZE));
         } catch (ReflectiveOperationException failure) {
           throw new AssertionError("failed to trigger actor eviction", failure);

@@ -4,6 +4,8 @@ import java.util.Arrays;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.red.ohc.index.Entry;
+import com.red.ohc.index.ChmSlotIndex;
+import com.red.ohc.index.SlotIndex;
 import com.red.ohc.storage.NativeMemory;
 
 /** Intrusive link storage owned by the maintenance actor. */
@@ -39,7 +41,7 @@ public final class EntryLinks implements AutoCloseable {
   private static final int KEY_HASH_OFFSET = 24;
 
   private final NativeMemory.Memory memory;
-  private final ConcurrentHashMap<Entry, Entry> data;
+  private final SlotIndex data;
   private final boolean ownsMemory;
   private final boolean ownsData;
   private volatile long[] rawSuperpages = new long[2];
@@ -51,27 +53,28 @@ public final class EntryLinks implements AutoCloseable {
   private int nextId = 1;
   private boolean closed;
 
-  /** Production constructor; all reservations are charged to the cache's native hard limit. */
-  public EntryLinks(
-      NativeMemory.Memory memory, ConcurrentHashMap<Entry, Entry> data) {
+  /** Shares the authoritative slot index used by the cache and actor. */
+  public EntryLinks(NativeMemory.Memory memory, SlotIndex data) {
     this(memory, data, false, false);
+  }
+
+  /** Compatibility constructor for direct CHM-backed tests. */
+  public EntryLinks(NativeMemory.Memory memory, ConcurrentHashMap<Entry, Entry> data) {
+    this(memory, new ChmSlotIndex(data), false, false);
   }
 
   /** Test-only constructor with an independently owned index and native budget. */
   EntryLinks(NativeMemory.Memory memory) {
-    this(memory, new ConcurrentHashMap<>(), false, true);
+    this(memory, new ChmSlotIndex(new ConcurrentHashMap<>()), false, true);
   }
 
   /** Test-only convenience constructor with an independently owned native budget. */
   EntryLinks() {
-    this(new NativeMemory.Memory(), new ConcurrentHashMap<>(), true, true);
+    this(new NativeMemory.Memory(), new ChmSlotIndex(new ConcurrentHashMap<>()), true, true);
   }
 
   private EntryLinks(
-      NativeMemory.Memory memory,
-      ConcurrentHashMap<Entry, Entry> data,
-      boolean ownsMemory,
-      boolean ownsData) {
+      NativeMemory.Memory memory, SlotIndex data, boolean ownsMemory, boolean ownsData) {
     if (memory == null) {
       throw new NullPointerException("memory");
     }
@@ -82,7 +85,7 @@ public final class EntryLinks implements AutoCloseable {
     this.data = data;
     this.ownsMemory = ownsMemory;
     this.ownsData = ownsData;
-    this.resolver = new EntryResolver(data);
+    this.resolver = new SlotResolver(data);
   }
 
   NativeMemory.Memory memory() {
@@ -403,7 +406,7 @@ public final class EntryLinks implements AutoCloseable {
     entry.policyLinkId(0);
     activeCount--;
     if (ownsData) {
-      data.remove(entry, entry);
+      data.removeIfPresent(entry);
     }
   }
 
@@ -564,7 +567,7 @@ public final class EntryLinks implements AutoCloseable {
     Entry current = data.get(entry);
     if (ownsData) {
       if (current == null) {
-        current = data.putIfAbsent(entry, entry);
+        current = data.putIfAbsent(entry);
       }
       if (current != null && current != entry) {
         throw new IllegalStateException("standalone maintenance index contains another Entry");
@@ -590,31 +593,24 @@ public final class EntryLinks implements AutoCloseable {
     }
   }
 
-  /** Reusable actor-confined CHM probe; native address is the maintenance identity. */
-  private static final class EntryResolver extends Entry {
-    private final ConcurrentHashMap<Entry, Entry> data;
-    private long nativeKeyAddress;
-    private int keyHash;
+  @FunctionalInterface
+  private interface EntryResolver {
+    Entry resolve(long address, int hash);
+  }
 
-    private EntryResolver(ConcurrentHashMap<Entry, Entry> data) {
-      super(0L, 0, 0L);
+  private static final class SlotResolver implements EntryResolver {
+    private final SlotIndex data;
+
+    private SlotResolver(SlotIndex data) {
+      if (data == null) {
+        throw new NullPointerException("data");
+      }
       this.data = data;
     }
 
-    private Entry resolve(long nativeKeyAddress, int keyHash) {
-      this.nativeKeyAddress = nativeKeyAddress;
-      this.keyHash = keyHash;
-      return data.get(this);
-    }
-
     @Override
-    public int hashCode() {
-      return keyHash;
-    }
-
-    @Override
-    public boolean equals(Object other) {
-      return other instanceof Entry && ((Entry) other).nativeKeyAddress == nativeKeyAddress;
+    public Entry resolve(long keyAddress, int keyHash) {
+      return data.getByAddress(keyAddress, keyHash);
     }
   }
 }

@@ -137,7 +137,7 @@ public final class EntryLinksTest {
     Entry entry = EntryTestSupport.entry(memory, 1, 4, 44L, 0L);
     try {
       int id = links.ensure(entry);
-      entry.valueAddress = 2L;
+      entry.valueAddress(2L);
 
       links.maybeRelease(entry);
 

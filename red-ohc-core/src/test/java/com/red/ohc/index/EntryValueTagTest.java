@@ -46,12 +46,12 @@ public final class EntryValueTagTest {
       assertTrue(entry.markLogicallyAbsentAfterWriterClaim());
       assertFalse(entry.markLogicallyAbsentAfterWriterClaim());
       entry.markRetired();
-      assertTrue(Entry.isAbsentTaggedValue(entry.valueAddress));
+      assertTrue(Entry.isAbsentTaggedValue(entry.valueAddress()));
       entry.restoreAlive();
-      assertTrue(Entry.isAbsentTaggedValue(entry.valueAddress));
+      assertTrue(Entry.isAbsentTaggedValue(entry.valueAddress()));
       entry.clearValue();
-      assertTrue(Entry.isAbsentTaggedValue(entry.valueAddress));
-      assertEquals(Entry.rawValueAddress(entry.valueAddress), 0L);
+      assertTrue(Entry.isAbsentTaggedValue(entry.valueAddress()));
+      assertEquals(Entry.rawValueAddress(entry.valueAddress()), 0L);
     } finally {
       entry.finishWriter();
     }

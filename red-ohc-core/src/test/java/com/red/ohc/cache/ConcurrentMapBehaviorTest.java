@@ -658,7 +658,7 @@ public final class ConcurrentMapBehaviorTest {
     try {
       cache.put("key", "value");
       RemovalProtectionMap map = new RemovalProtectionMap(readers(cache), context(cache), true);
-      map.putAll(cache.dataForTest());
+      map.putAll(cache.dataForTest().backingMapForTest());
       replaceDataMaps(cache, map);
 
       assertTrue(cache.removeIfPresent("key"));
@@ -685,7 +685,7 @@ public final class ConcurrentMapBehaviorTest {
       Iterator<Entry> entries = cache.dataForTest().values().iterator();
       assertEquals(entries.next().keyHash(), entries.next().keyHash());
       RemovalProtectionMap map = new RemovalProtectionMap(readers(cache), context(cache), false);
-      map.putAll(cache.dataForTest());
+      map.putAll(cache.dataForTest().backingMapForTest());
       replaceDataMaps(cache, map);
 
       assertTrue(cache.removeIfPresent(second));
@@ -765,7 +765,7 @@ public final class ConcurrentMapBehaviorTest {
       assertTrue(context.tryEnterWriter());
       try {
         assertEquals(
-            remove.invoke(cache, context, entry, false, null, entry.valueAddress, 1L, 0L,
+            remove.invoke(cache, context, entry, false, null, entry.valueAddress(), 1L, 0L,
                 0L, -1L, true),
             Boolean.TRUE);
       } finally {
@@ -790,7 +790,9 @@ public final class ConcurrentMapBehaviorTest {
         ThrowAfterNonNullRemapMap failingMap = new ThrowAfterNonNullRemapMap();
         Field data = OffHeapCache.class.getDeclaredField("data");
         long dataOffset = NativeMemory.unsafe().objectFieldOffset(data);
-        NativeMemory.unsafe().putObjectVolatile(cache, dataOffset, failingMap);
+        NativeMemory.unsafe()
+            .putObjectVolatile(
+                cache, dataOffset, new com.red.ohc.index.ChmSlotIndex(failingMap));
 
         expectThrows(
             OutOfMemoryError.class, () -> cache.computeIfAbsent("oom", ignored -> "computed"));
@@ -817,7 +819,9 @@ public final class ConcurrentMapBehaviorTest {
         ThrowAfterComputePublicationMap failingMap = new ThrowAfterComputePublicationMap();
         Field data = OffHeapCache.class.getDeclaredField("data");
         long dataOffset = NativeMemory.unsafe().objectFieldOffset(data);
-        NativeMemory.unsafe().putObjectVolatile(cache, dataOffset, failingMap);
+        NativeMemory.unsafe()
+            .putObjectVolatile(
+                cache, dataOffset, new com.red.ohc.index.ChmSlotIndex(failingMap));
 
         expectThrows(
             IllegalStateException.class,
@@ -901,7 +905,9 @@ public final class ConcurrentMapBehaviorTest {
         ThrowAfterPutIfAbsentMap failingMap = new ThrowAfterPutIfAbsentMap();
         Field data = OffHeapCache.class.getDeclaredField("data");
         long dataOffset = NativeMemory.unsafe().objectFieldOffset(data);
-        NativeMemory.unsafe().putObjectVolatile(cache, dataOffset, failingMap);
+        NativeMemory.unsafe()
+            .putObjectVolatile(
+                cache, dataOffset, new com.red.ohc.index.ChmSlotIndex(failingMap));
 
         expectThrows(IllegalStateException.class, () -> cache.put("published", "value"));
 
@@ -941,17 +947,23 @@ public final class ConcurrentMapBehaviorTest {
         cache.put("target", "old");
         cache.flushAsync().join();
         ThrowAfterVictimRemoveMap failingMap = new ThrowAfterVictimRemoveMap();
-        failingMap.putAll(cache.dataForTest());
+        failingMap.putAll(cache.dataForTest().backingMapForTest());
         Field data = OffHeapCache.class.getDeclaredField("data");
         long dataOffset = NativeMemory.unsafe().objectFieldOffset(data);
-        NativeMemory.unsafe().putObjectVolatile(cache, dataOffset, failingMap);
+        NativeMemory.unsafe()
+            .putObjectVolatile(
+                cache, dataOffset, new com.red.ohc.index.ChmSlotIndex(failingMap));
         Field worker = OffHeapCache.class.getDeclaredField("worker");
         worker.setAccessible(true);
         Object eventLoop = worker.get(cache);
         Field workerData =
             com.red.ohc.maintenance.MaintenanceEventLoop.class.getDeclaredField("data");
         long workerDataOffset = NativeMemory.unsafe().objectFieldOffset(workerData);
-        NativeMemory.unsafe().putObjectVolatile(eventLoop, workerDataOffset, failingMap);
+        NativeMemory.unsafe()
+            .putObjectVolatile(
+                eventLoop,
+                workerDataOffset,
+                new com.red.ohc.index.ChmSlotIndex(failingMap));
 
         cache.put("target", "x".repeat(64));
 
@@ -1363,12 +1375,25 @@ public final class ConcurrentMapBehaviorTest {
       throws Exception {
     Field data = OffHeapCache.class.getDeclaredField("data");
     long dataOffset = NativeMemory.unsafe().objectFieldOffset(data);
-    NativeMemory.unsafe().putObjectVolatile(cache, dataOffset, replacement);
+    NativeMemory.unsafe()
+        .putObjectVolatile(cache, dataOffset, new com.red.ohc.index.ChmSlotIndex(replacement));
 
     MaintenanceEventLoop worker = worker(cache);
     Field workerData = MaintenanceEventLoop.class.getDeclaredField("data");
     long workerDataOffset = NativeMemory.unsafe().objectFieldOffset(workerData);
-    NativeMemory.unsafe().putObjectVolatile(worker, workerDataOffset, replacement);
+    NativeMemory.unsafe()
+        .putObjectVolatile(
+            worker, workerDataOffset, new com.red.ohc.index.ChmSlotIndex(replacement));
+    Field linksField = MaintenanceEventLoop.class.getDeclaredField("links");
+    linksField.setAccessible(true);
+    Object links = linksField.get(worker);
+    Field resolverField = links.getClass().getDeclaredField("resolver");
+    resolverField.setAccessible(true);
+    Object resolver = resolverField.get(links);
+    Field resolverData = resolver.getClass().getDeclaredField("data");
+    NativeMemory.unsafe().putObjectVolatile(
+        resolver, NativeMemory.unsafe().objectFieldOffset(resolverData),
+        new com.red.ohc.index.ChmSlotIndex(replacement));
   }
 
   @SuppressWarnings("unchecked")
@@ -1662,7 +1687,8 @@ public final class ConcurrentMapBehaviorTest {
     public com.red.ohc.index.Entry get(Object key) {
       if (Thread.currentThread() == owner) {
         long state = readers.readerSequence(context.slot);
-        if (key instanceof com.red.ohc.index.Entry) {
+        if (key instanceof com.red.ohc.index.Entry
+            || key instanceof com.red.ohc.index.IdentityProbe) {
           assertTrue((state & 1L) != 0L, "native collision lookup must be reader-protected");
           checkedIdentity = true;
         } else if (checkProbe) {

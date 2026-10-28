@@ -31,7 +31,7 @@ public class AccessRingPayloadPublicationStress {
   public void consume(II_Result result) {
     result.r1 =
         ring.poll(
-                (entry, address, generation, policyState) ->
+                (entry, ignoredHash, address, generation, policyState) ->
                     result.r2 =
                         entry == ENTRY
                                 && address == ADDRESS
